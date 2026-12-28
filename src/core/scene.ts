@@ -23,6 +23,7 @@ class Pack {
 const LIB = /* wgsl */`
 const FREE = 1e4;
 const PI = 3.14159265358979;
+fn tanhs(x: f32) -> f32 { return tanh(clamp(x, -20.0, 20.0)); }   // plain tanh gives 0 or NaN above 44 on Apple GPUs
 fn smin(a: f32, b: f32, k: f32) -> f32 { if (k <= 0.0) { return min(a, b); } let h = max(k - abs(a - b), 0.0) / k; return min(a, b) - h * h * k * 0.25; }
 fn smax(a: f32, b: f32, k: f32) -> f32 { return -smin(-a, -b, k); }
 fn sabsK(x: f32, k: f32) -> f32 { let a = abs(x); return select(a, 0.5 * (x * x / max(k, 1e-9) + k), k > 0.0 && a < k); }
@@ -269,9 +270,9 @@ export function compile(doc: Doc): Scene {
     L.push(`  if (abs(A) > ${am}) { return A; }`);
     L.push(`  let n = ${sgn} * (field(p) - level(p)) / ${range} * ${pk.f(a.contrast)}; var d: f32;`);
     const B = pk.f(Math.max(.1, a.bands));
-    if (a.shape === 'smooth') L.push('  d = tanh(n);');
-    else if (a.shape === 'ridge') L.push('  d = 1.0 - 2.0 * sqrt(tanh(n) * tanh(n) + 0.002);');
-    else if (a.shape === 'terrace') L.push(`  { let t = (tanh(n) * 0.5 + 0.5) * ${B}; let f = fract(t); d = (floor(t) + smoothstep(0.35, 0.65, f)) / ${B} * 2.0 - 1.0; }`);
+    if (a.shape === 'smooth') L.push('  d = tanhs(n);');
+    else if (a.shape === 'ridge') L.push('  d = 1.0 - 2.0 * sqrt(tanhs(n) * tanhs(n) + 0.002);');
+    else if (a.shape === 'terrace') L.push(`  { let t = (tanhs(n) * 0.5 + 0.5) * ${B}; let f = fract(t); d = (floor(t) + smoothstep(0.35, 0.65, f)) / ${B} * 2.0 - 1.0; }`);
     else L.push(`  { let c = 0.5 + 0.5 * cos(2.0 * PI * ${B} * n); d = -pow(c, 6.0); }`);
     L.push(`  return A + ${amp} * d * (1.0 - fade(p));`);
   }

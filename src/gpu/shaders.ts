@@ -86,7 +86,7 @@ fn hash(p: vec2f, k: f32) -> vec2f {
   let a = 52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))); let b = 52.9829189 * fract(dot(p + vec2f(47.0, 17.0), vec2f(0.00583715, 0.06711056))); return fract(vec2f(a, b) + k * vec2f(0.7548777, 0.5698403));   // moving: an ordered pattern, which looks calmer than grain
 }
 fn hemi(n: vec3f, u: vec2f) -> vec3f { let z = 1.0 - 2.0 * u.x; let r = sqrt(max(0.0, 1.0 - z * z)); let a = 6.2831853 * u.y; return normalize(n * 1.001 + vec3f(r * cos(a), r * sin(a), z)); }
-${s ? '' : 'const PI = 3.14159265358979; fn field(p: vec3f) -> f32 { return 0.0; } fn levelAt() -> vec2f { return vec2f(0.0, 1.0); }'}
+${s ? '' : 'const PI = 3.14159265358979; fn tanhs(x: f32) -> f32 { return x; } fn field(p: vec3f) -> f32 { return 0.0; } fn levelAt() -> vec2f { return vec2f(0.0, 1.0); }'}
 fn tint(p: vec3f) -> vec3f { let l = levelAt(); return ramp(0.5 + 0.42 * (field(p) - l.x) / l.y); }
 
 struct Mat { alb: vec3f, rough: f32, f0: vec3f, metal: f32, coat: f32, coatRough: f32, thru: vec3f, film: f32, nm: f32, tan: vec3f, grain: f32 }
@@ -96,7 +96,7 @@ fn material(p: vec3f, n: vec3f) -> Mat {
   let e = L[3].z * V.unit; let c = field(p); var g = vec3f(0.0); var m = 0.0;
   for (var i = 0u; i < 4u; i++) { let k = vec3f(vec3u((i + 3u) & 2u, i & 2u, (i << 1u) & 2u)) - 1.0; let f = field(p + k * e); g += k * f; m += 0.25 * f; }
   let l = levelAt(); let s0 = L[11].x; g *= s0 / (4.0 * L[3].z * l.y); let slope = length(g); let dir = g / max(slope, 1e-6); let lap = 2.0 * (m - c) * s0 * s0 / (L[3].z * L[3].z * l.y);
-  var d = array<f32, 5>(0.5 + 0.5 * tanh((c - l.x) / l.y), slope / (1.0 + slope), 0.5 - 0.5 * tanh(0.6 * lap), 0.5 + 0.5 * dot(dir, n), 0.5 + 0.5 * dir.z);
+  var d = array<f32, 5>(0.5 + 0.5 * tanhs((c - l.x) / l.y), slope / (1.0 + slope), 0.5 - 0.5 * tanhs(0.6 * lap), 0.5 + 0.5 * dot(dir, n), 0.5 + 0.5 * dir.z);
   var x = d[u32(L[2].z)]; if (L[3].y > 0.0) { x = 0.5 - 0.5 * cos(2.0 * PI * L[3].y * x); }
   let t = smoothstep(L[2].w - L[3].x, L[2].w + L[3].x, x); let y = d[u32(L[5].z)];
   var o: Mat; let col = mix(L[0].xyz, L[1].xyz, t); o.metal = mix(L[2].x, L[2].y, t); o.rough = mix(L[0].w, L[1].w, t);

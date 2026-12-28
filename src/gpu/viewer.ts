@@ -179,9 +179,10 @@ export class Viewer {
     }
     this.finish();
   }
+  /** Adds one strip of one sample. A new picture starts from a cleared target: blending at full weight would still keep an old NaN. */
   private ray(p: GPURenderPipeline, exact: boolean, to: GPUTexture, w: number, h: number, k: number, tile: number, K: number) {
     const s = this.slots[this.front], en = this.dev.createCommandEncoder(), t = this.ts && !this.ts.busy ? this.ts : undefined;
-    const r = en.beginRenderPass({ colorAttachments: [{ view: to.createView(), loadOp: 'load', storeOp: 'store' }], ...(t ? { timestampWrites: { querySet: t.q, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } } : {}) });
+    const r = en.beginRenderPass({ colorAttachments: [{ view: to.createView(), loadOp: k === 1 && tile === 0 ? 'clear' : 'load', storeOp: 'store' }], ...(t ? { timestampWrites: { querySet: t.q, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } } : {}) });
     const rest = [this.view, s.tex!, this.smp, s.occ!, this.lu, this.cube!.v, this.smp]; r.setPipeline(p); r.setBindGroup(0, exact ? this.bind(p, [s.u, ...rest]) : this.bind(p, rest, 1)); r.setViewport(0, 0, w, h, 0, 1);
     const y0 = Math.floor(h * tile / K), y1 = Math.floor(h * (tile + 1) / K); r.setScissorRect(0, y0, w, Math.max(1, y1 - y0)); r.setBlendConstant([k, k, k, k]); r.draw(3); r.end();
     const area = (w * h) / (this.W * this.H) / K; this.time(en, t, 2, ms => { const full = ms / area; this.msRay = this.msRay * .5 + .5 * full * this.scale ** 2; });
