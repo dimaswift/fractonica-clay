@@ -2,7 +2,7 @@ import { type Doc, type Part, partDefaults, kernelDefaults, mapDefaults, applyDe
 
 export const part = (o: Partial<Part>): Part => ({ ...partDefaults(), ...o });
 const doc = (name: string, parts: Partial<Part>[], apply: Partial<Apply> = {}, map: Partial<Mapping> = {}, kernel: Partial<Kernel> = {}): Doc =>
-  ({ v: 1, name, parts: parts.map(part), kernel: { ...kernelDefaults(), ...kernel }, map: { ...mapDefaults(), ...map }, apply: { ...applyDefaults(), ...apply }, look: lookDefaults() });
+  ({ v: 1, name, scale: 1, measure: null, parts: parts.map(part), kernel: { ...kernelDefaults(), ...kernel }, map: { ...mapDefaults(), ...map }, apply: { ...applyDefaults(), ...apply }, look: lookDefaults() });
 
 export const PRESETS: { name: string; make: () => Doc }[] = [
   { name: 'Vase', make: () => doc('Vase', [

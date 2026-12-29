@@ -1,12 +1,13 @@
 import './style.css';
-import { type Doc, type Part, type V3, normalise, newId, partDefaults, kernelDefaults, mapDefaults, applyDefaults, type Mode } from './core/doc.ts';
+import { cleanScale, type Doc, type Part, type V3, normalise, newId, partDefaults, kernelDefaults, mapDefaults, applyDefaults, type Mode } from './core/doc.ts';
 import { PRESETS, SHAPES } from './core/presets.ts';
 import { compile } from './core/scene.ts';
-import { flip, localBox, middle, partCorners, twins } from './core/cad.ts';
+import { flip, localBox, middle, partCorners, rotRows, twins } from './core/cad.ts';
 import { docKey, merge, pack, projects, unpack, type Kept, type Project } from './core/store.ts';
 import { rng } from './core/lattice.ts';
 import { DRIVES, ENVS, MATERIALS, type Material } from './core/look.ts';
-import { gridFor, type Mesh, type MeshOptions } from './mesh/mesher.ts';
+import { GAUGE, gaugePart, measureSpot, newMeasure, REACH, TOUCH, type Fit } from './core/measure.ts';
+import { gridFor, toSTL, type Mesh, type MeshOptions } from './mesh/mesher.ts';
 import { Viewer, type FieldStats } from './gpu/viewer.ts';
 import { el, num, toggle, seg, choice, color, triple, section, icon, setIcon, fmt, live, type Hooks } from './ui/controls.ts';
 import { curveEditor } from './ui/curve.ts';
@@ -15,13 +16,13 @@ import { Library } from './ui/library.ts';
 
 const store = { get: (k: string) => { try { return JSON.parse(localStorage.getItem('clay.' + k) ?? 'null'); } catch { return null; } }, set: (k: string, v: unknown) => { try { localStorage.setItem('clay.' + k, JSON.stringify(v)); return true; } catch { return false; } } };
 let doc: Doc; try { doc = normalise(store.get('doc')); } catch { doc = PRESETS[0].make(); }
-let giz = false, shot = 0; // handles showing; which background picture is being taken
+let giz = false, mSel = false, shot = 0; // handles showing; on the measuring body rather than the selected shape; which background picture is being taken
 let sel = doc.parts[doc.parts.length - 1]?.id ?? '', stats: FieldStats | null = null, playing = 0, playDir = 1;
 const exp: MeshOptions & { cell: number } = { cell: .4, relax: 3, pieces: 'large', tolerance: 0, ...store.get('export') };
 
 // ---------------------------------------------------------------- layout
 const gpu = el('canvas', { id: 'gpu', tabIndex: 0, 'aria-label': '3D preview' }), over = el('canvas', { id: 'over' }), left = el('div', { class: 'scroll' }), right = el('div', { class: 'scroll' });
-const hud = el('div', { class: 'hud', role: 'status' }), snapsEl = el('div', { class: 'snaps' }), bar = el('div', { class: 'bar' }), exportEl = el('div', { class: 'export' }), mainEl = el('main', {}, gpu, over, bar, el('div', { class: 'foot' }, hud, snapsEl));
+const hud = el('div', { class: 'hud', role: 'status' }), snapsEl = el('div', { class: 'snaps' }), bar = el('div', { class: 'bar' }), card = el('section', { class: 'meas', hidden: true, 'aria-label': 'Measure' }), exportEl = el('div', { class: 'export' }), mainEl = el('main', {}, gpu, over, el('div', { class: 'head' }, bar, card), el('div', { class: 'foot' }, hud, snapsEl));
 const nameIn = el('input', { class: 'name', 'aria-label': 'Name', onchange: () => { doc.name = nameIn.value || 'Untitled'; commit(); } }), undoB = el('button', { class: 'btn quiet', title: 'Undo (⌘Z)', onclick: () => step(-1) }, 'Undo'), redoB = el('button', { class: 'btn quiet', title: 'Redo (⇧⌘Z)', onclick: () => step(1) }, 'Redo');
 const menu = el('div', { class: 'menu', hidden: true }, ...PRESETS.map(p => el('button', { type: 'button', onclick: () => { menu.hidden = true; load(p.make(), true); } }, p.name))), newB = el('button', { class: 'btn', 'aria-haspopup': 'true', onclick: () => { menu.style.left = newB.offsetLeft + 'px'; menu.hidden = !menu.hidden; } }, 'New from…');
 const keepB = el('button', { class: 'btn', onclick: () => keep() }, 'Save');
@@ -47,19 +48,19 @@ function edited() { shot = 0; v.setDoc(doc); meshStale(); drawOver(); }
 function commit() { const s = JSON.stringify(doc); if (s === past[at]?.s && work === past[at].work) return; past.splice(at + 1); past.push({ s, work }); if (past.length > 200) past.shift(); at = past.length - 1; store.set('doc', doc); sync(); }
 function step(d: number) { if (at + d < 0 || at + d >= past.length) return; at += d; doc = normalise(JSON.parse(past[at].s)); work = past[at].work; store.set('cur', work.id); store.set('doc', doc); rebuild(); edited(); }
 function sync() { undoB.disabled = at <= 0; redoB.disabled = at >= past.length - 1; nameIn.value = doc.name; exportInfo(); saveMark(); }
-function load(d: Doc, frame = false, w: Work = { id: null, saved: '' }) { stopPlay(); giz = false; if (dirty()) toast(`“${doc.name}” had unsaved changes. Undo brings it back.`, true); work = w; w.saved ||= docKey(d); store.set('cur', w.id); doc = d; sel = doc.parts[doc.parts.length - 1]?.id ?? ''; rebuild(); edited(); commit(); if (frame) frameAll(); }
-function frameAll() { const s = compile(doc); v.cam.frame(s.lo, s.hi, gpu.clientWidth / gpu.clientHeight); v.touch(); drawOver(); }
+function load(d: Doc, frame = false, w: Work = { id: null, saved: '' }) { stopPlay(); giz = mSel = false; if (dirty()) toast(`“${doc.name}” had unsaved changes. Undo brings it back.`, true); work = w; w.saved ||= docKey(d); store.set('cur', w.id); doc = d; slack = [0, 0, 0]; sel = doc.parts[doc.parts.length - 1]?.id ?? ''; rebuild(); edited(); commit(); if (frame) frameAll(); }
+function frameAll() { const s = compile(doc), g = gauge(), q = g ? partCorners(g) : []; v.cam.frame(s.lo.map((c, i) => Math.min(c, ...q.map(p => p[i]))) as V3, s.hi.map((c, i) => Math.max(c, ...q.map(p => p[i]))) as V3, gpu.clientWidth / gpu.clientHeight); v.touch(); drawOver(); }
 let raf = 0; const h: Hooks = { live: () => { raf ||= requestAnimationFrame(() => { raf = 0; edited(); exportInfo(); }); }, commit: () => commit(), rebuild: () => rebuild() };
-function rebuild() { live.clear(); const a = left.scrollTop, b = right.scrollTop; buildShape(); buildField(); buildBar(); left.scrollTop = a; right.scrollTop = b; sync(); }
+function rebuild() { live.clear(); const a = left.scrollTop, b = right.scrollTop; buildShape(); buildField(); buildBar(); buildMeasure(); buildScale(); left.scrollTop = a; right.scrollTop = b; sync(); }
 
 // ---------------------------------------------------------------- shape panel
 function buildShape() {
   const list = el('ul', { class: 'parts' }, ...doc.parts.map((p, i) => {
     const mv = (d: number) => { const j = i + d; if (j < 0 || j >= doc.parts.length) return; [doc.parts[i], doc.parts[j]] = [doc.parts[j], doc.parts[i]]; rebuild(); edited(); commit(); };
     return el('li', { class: (p.id === sel ? 'sel ' : '') + (p.on ? '' : 'off') }, el('button', { type: 'button', class: 'pn', 'aria-pressed': String(p.id === sel), onclick: () => { select(p.id); }, ondblclick: () => { const n = prompt('Name', p.name); if (n) { p.name = n; rebuild(); commit(); } } }, el('i', { class: p.op }, { add: '+', cut: '−', intersect: '∩' }[p.op]), el('span', {}, p.name)),
-      icon('up', 'Move up', () => mv(-1)), icon('down', 'Move down', () => mv(1)), icon('copy', 'Duplicate', () => { const c = { ...structuredClone(p), id: newId(), name: p.name + ' copy' }; doc.parts.splice(i + 1, 0, c); sel = c.id; giz = true; rebuild(); edited(); commit(); }),
+      icon('up', 'Move up', () => mv(-1)), icon('down', 'Move down', () => mv(1)), icon('copy', 'Duplicate', () => { const c = { ...structuredClone(p), id: newId(), name: p.name + ' copy' }; doc.parts.splice(i + 1, 0, c); sel = c.id; giz = true; mSel = false; rebuild(); edited(); commit(); }),
       icon('del', 'Delete', () => { doc.parts.splice(i, 1); if (sel === p.id) sel = doc.parts[Math.max(0, i - 1)]?.id ?? ''; rebuild(); edited(); commit(); }), icon(p.on ? 'eye' : 'eyeoff', p.on ? 'Hide' : 'Show', () => { p.on = !p.on; rebuild(); edited(); commit(); }, 'eye')); }));
-  const add = el('div', { class: 'grid' }, ...SHAPES.map(s => el('button', { type: 'button', title: `Add ${s.name.toLowerCase()}`, onclick: () => { const p: Part = { ...partDefaults(), ...structuredClone(s.part), name: s.name }; if (doc.parts.some(q => q.on && q.op === 'add')) { const b = compile(doc); p.pos = [b.hi[0], (b.lo[1] + b.hi[1]) / 2, 0].map(x => +x.toFixed(1)) as V3; } doc.parts.push(p); sel = p.id; giz = true; rebuild(); edited(); commit(); } }, s.name)));
+  const add = el('div', { class: 'grid' }, ...SHAPES.map(s => el('button', { type: 'button', title: `Add ${s.name.toLowerCase()}`, onclick: () => { const p: Part = { ...partDefaults(), ...structuredClone(s.part), name: s.name }; if (doc.parts.some(q => q.on && q.op === 'add')) { const b = compile(doc); p.pos = [b.hi[0], (b.lo[1] + b.hi[1]) / 2, 0].map(x => +x.toFixed(1)) as V3; } doc.parts.push(p); sel = p.id; giz = true; mSel = false; rebuild(); edited(); commit(); } }, s.name)));
   const p = doc.parts.find(x => x.id === sel);
   left.replaceChildren(el('section', { class: 'sec' }, el('h3', { style: 'padding:9px 12px 5px;font-size:inherit' }, 'Shape'), list, el('p', { class: 'note', style: 'padding:6px 12px 0' }, 'Built top to bottom: cuts and hollows affect what is above them.'), add), ...(p ? partPanel(p) : [el('p', { class: 'note', style: 'padding:12px' }, 'Add a shape to start.')]));
 }
@@ -86,7 +87,7 @@ function partPanel(p: Part): HTMLElement[] {
 
 /** Where a shape is mirrored unless told otherwise: the middle of the largest other shape, normally the main body. */
 function mirrorPlane(p: Part): V3 { const size = (x: Part) => { const [a, b] = localBox(x); return (b[0] - a[0]) * (b[1] - a[1]) * (b[2] - a[2]); }, q = doc.parts.filter(x => x !== p && x.on && x.op === 'add').sort((a, b) => size(b) - size(a))[0]; return (q ? middle(q) : [0, 0, middle(p)[2]]).map(x => +x.toFixed(2)) as V3; }
-function select(id: string) { sel = id; giz = true; buildShape(); buildBar(); drawOver(); }
+function select(id: string) { giz = true; mSel = id === GAUGE; if (!mSel) sel = id; buildShape(); buildBar(); drawOver(); }
 
 // ---------------------------------------------------------------- field panel
 let histDraw = () => {};
@@ -146,28 +147,39 @@ function startPlay() { playing = 1; lastT = performance.now(); if (playB) setIco
 function stopPlay() { if (!playing) return; playing = 0; if (playB) setIcon(playB, 'play'); commit(); }
 
 // ---------------------------------------------------------------- export
-let worker: Worker | null = null, mesh: Mesh | null = null, stl: Uint8Array<ArrayBuffer> | null = null, stale = false, building = false, thenSave = false;
+let worker: Worker | null = null, mesh: Mesh | null = null, stl: Uint8Array<ArrayBuffer> | null = null, stlScale = 1, stale = false, building = false, thenSave = false;
 const prog = el('i'), progBox = el('div', { hidden: true }, el('div', { class: 'prog' }, prog), el('p', { class: 'note', role: 'status' }, '')), statBox = el('dl', { class: 'stats', hidden: true }), gridInfo = el('span'), buildB = el('button', { class: 'btn', onclick: () => building ? worker?.postMessage({ type: 'cancel' }) : build(false) }, 'Build mesh'), saveB = el('button', { class: 'btn main', onclick: () => stl && !stale ? save() : build(true) }, 'Export STL');
 const eh: Hooks = { live: () => { meshStale(); exportInfo(); }, commit: () => store.set('export', exp), rebuild: () => {} };
 const piecesR = choice(eh, 'Loose pieces', exp, 'pieces', [['large', 'Drop specks and voids'], ['largest', 'Keep the largest only'], ['all', 'Keep everything']]);
-exportEl.append(el('h3', {}, 'Export', gridInfo), num(eh, 'Cell size', exp, 'cell', { min: .08, max: 3, log: true, hard: false, title: 'mm between samples. Smaller catches finer detail; vertices always sit on the exact surface.' }), num(eh, 'Simplify', exp, 'tolerance', { min: 0, max: .1, title: 'Merges triangles for a smaller file, within this many mm of the surface. 0 keeps every triangle, for the smoothest result.' }), piecesR, progBox, statBox, el('div', { class: 'two' }, buildB, saveB));
-function exportInfo() { try { const s = compile(doc), { dim } = gridFor(s, exp.cell), n = dim[0] * dim[1] * dim[2]; gridInfo.textContent = `${dim.join(' × ')}`; gridInfo.title = `${(n / 1e6).toFixed(0)} million samples`; gridInfo.className = Math.max(...dim) > 4095 ? 'bad' : ''; } catch { /* shown by the viewer */ } }
+const scaleBox = el('div', { class: 'scale' });
+exportEl.append(el('h3', {}, 'Export', gridInfo), scaleBox, num(eh, 'Cell size', exp, 'cell', { min: .08, max: 3, log: true, hard: false, title: 'mm between samples, before scaling. Smaller catches finer detail; vertices always sit on the exact surface.' }), num(eh, 'Simplify', exp, 'tolerance', { min: 0, max: .1, title: 'Merges triangles for a smaller file, within this many mm of the surface, before scaling. 0 keeps every triangle, for the smoothest result.' }), piecesR, progBox, statBox, el('div', { class: 'two' }, buildB, saveB));
+/** The size the file will have: from the mesh once there is one, before that from the preview, and while something is changing from the CAD outline, less the difference last seen. */
+let outline: V3 = [1, 1, 1], slack: V3 = [0, 0, 0], scaleShow: (() => void)[] = []; const fin: V3 = [0, 0, 0], base: V3 = [1, 1, 1], cellNote = el('p', { class: 'note', hidden: true });
+function sizes() { const k = doc.scale, b = mesh && !stale ? mesh.stats.size : v.size ?? outline.map((c, i) => Math.max(.1, c - slack[i])); if (v.size) slack = outline.map((c, i) => c - v.size![i]) as V3; for (let i = 0; i < 3; i++) { base[i] = b[i]; fin[i] = b[i] * k; } cellNote.hidden = k === 1; cellNote.textContent = `A ${fmt(+exp.cell.toPrecision(3))} mm cell comes out as ${fmt(+(exp.cell * k).toPrecision(3))} mm in the file.`; for (const f of scaleShow) f(); }
+/** The export scale never touches the shape: the same mesh is written out larger or smaller. */
+function rescale(k: number) { doc.scale = cleanScale(k); sizes(); ui(); v.touch(); drawOver(); }
+function buildScale() {
+  const had = new Set(live), sh: Hooks = { live: () => rescale(doc.scale), commit: () => commit(), rebuild: () => {} };
+  const th: Hooks = { ...sh, live: () => { const i = [0, 1, 2].reduce((a, j) => Math.abs(fin[j] / base[j] - doc.scale) > Math.abs(fin[a] / base[a] - doc.scale) ? j : a, 0); rescale(fin[i] > 0 ? fin[i] / base[i] : doc.scale); } };
+  scaleBox.replaceChildren(num(sh, 'Scale', doc, 'scale', { min: .1, max: 10, log: true, step: .01, def: 1, title: 'How many times larger the file is than the lengths you design with. The shape, the field and the mesh stay as they are.' }), triple(th, 'Final size', fin, .5), cellNote); scaleShow = [...live].filter(f => !had.has(f)); sizes();
+}
+function exportInfo() { try { const s = compile(doc); outline = s.hi.map((c, i) => c - s.lo[i]) as V3; sizes(); const { dim } = gridFor(s, exp.cell), n = dim[0] * dim[1] * dim[2]; gridInfo.textContent = `${dim.join(' × ')}`; gridInfo.title = `${(n / 1e6).toFixed(0)} million samples`; gridInfo.className = Math.max(...dim) > 4095 ? 'bad' : ''; } catch { /* shown by the viewer */ } }
 const bytes = (n: number) => n > 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e3).toFixed(0) + ' KB';
 function build(andSave: boolean) {
   if (building) { thenSave ||= andSave; return; } if (!(exp.cell > 0)) return toast('Cell size must be above 0.');
   if (!worker) { worker = new Worker(new URL('./mesh/worker.ts', import.meta.url), { type: 'module' }); worker.onerror = e => { building = false; toast('The mesher stopped: ' + (e.message || 'unknown error')); worker = null; ui(); };
     worker.onmessage = e => { const d = e.data; if (d.type === 'progress') { prog.style.width = d.f * 100 + '%'; progBox.lastElementChild!.textContent = d.what; return; } building = false;
       if (d.type === 'error') { if (d.message !== 'Cancelled') toast(d.message); ui(); return; }
-      mesh = d.mesh as Mesh; stl = d.stl; stale = builtFrom !== key(); v.setMesh(mesh); if (!thenSave) { v.opt.showMesh = true; buildBar(); } ui(); if (thenSave) save(); }; }
+      mesh = d.mesh as Mesh; stl = d.stl; stlScale = d.scale; stale = builtFrom !== key(); sizes(); v.setMesh(mesh); if (!thenSave) { v.opt.showMesh = true; buildBar(); } ui(); if (thenSave) save(); }; }
   building = true; thenSave = andSave; builtFrom = key(); prog.style.width = '0'; progBox.lastElementChild!.textContent = 'Starting'; worker.postMessage({ type: 'build', doc: structuredClone(doc), opt: { ...exp } }); ui();
 }
 let builtFrom = ''; const key = () => JSON.stringify([doc.parts, doc.kernel, doc.map, doc.apply, exp]);
 function meshStale() { if (mesh && !stale && key() !== builtFrom) { stale = true; if (v.opt.showMesh) { v.opt.showMesh = false; v.reset(); buildBar(); } ui(); } }
-function save() { if (stl) download(new Blob([stl], { type: 'model/stl' }), slug() + '.stl'); }
+function save() { if (!stl || !mesh) return; if (stlScale !== doc.scale) { stl = toSTL(mesh.pos, mesh.idx, doc.name, doc.scale); stlScale = doc.scale; } download(new Blob([stl], { type: 'model/stl' }), slug() + '.stl'); }
 function ui() {
   progBox.hidden = !building; buildB.textContent = building ? 'Cancel' : 'Build mesh'; saveB.disabled = building; statBox.hidden = !mesh || building || stale; saveB.textContent = stl && !stale && !building ? `Save STL, ${bytes(stl.byteLength)}` : 'Export STL';
   if (mesh) { const s = mesh.stats, ok = s.openEdges + s.badEdges === 0, r = (a: string, b: string, c = '') => [el('dt', {}, a), el('dd', { class: c }, b)];
-    statBox.replaceChildren(...r('Triangles', s.tris.toLocaleString('en') + (s.rawTris > s.tris ? ` of ${s.rawTris.toLocaleString('en')}` : '')), ...r('Size', s.size.map(x => x.toFixed(1)).join(' × ') + ' mm'), ...r('Volume', s.volume.toFixed(1) + ' cm³'), ...r('Pieces', s.pieces + (s.dropped ? ` (${s.dropped} dropped)` : '')), ...r('Watertight', ok ? 'Yes' : `No, ${s.openEdges + s.badEdges} bad edges`, ok ? 'good' : 'bad'), ...r('Built in', (s.ms / 1000).toFixed(1) + ' s')); }
+    statBox.replaceChildren(...r('Triangles', s.tris.toLocaleString('en') + (s.rawTris > s.tris ? ` of ${s.rawTris.toLocaleString('en')}` : '')), ...r('Size', s.size.map(x => (x * doc.scale).toFixed(1)).join(' × ') + ' mm'), ...r('Volume', (s.volume * doc.scale ** 3).toFixed(1) + ' cm³'), ...r('Pieces', s.pieces + (s.dropped ? ` (${s.dropped} dropped)` : '')), ...r('Watertight', ok ? 'Yes' : `No, ${s.openEdges + s.badEdges} bad edges`, ok ? 'good' : 'bad'), ...r('Built in', (s.ms / 1000).toFixed(1) + ' s')); }
 }
 
 // ---------------------------------------------------------------- viewport
@@ -176,19 +188,53 @@ function buildBar() {
   const cutS = el('input', { type: 'range', min: '0', max: '1', step: 'any', value: String(o.cutAt), 'aria-label': 'Section position' }); const p = () => cutS.style.setProperty('--p', +cutS.value * 100 + '%'); p(); cutS.addEventListener('input', () => { o.cutAt = +cutS.value; p(); v.touch(); });
   bar.replaceChildren(...(mesh && !stale ? [seg([['live', 'Live'], ['mesh', 'Mesh']], () => o.showMesh ? 'mesh' : 'live', x => { o.showMesh = x === 'mesh'; buildBar(); v.touch(); })] : []), ...(o.showMesh ? [b('Wireframe', o.wire, () => { o.wire = !o.wire; })] : [b('Field colours', o.tint, () => { o.tint = !o.tint; }, 'Colour the surface by field value')]),
     seg([['0', 'Whole'], ['1', 'Cut X'], ['2', 'Cut Y'], ['3', 'Cut Z']], () => String(o.cut) as any, (x: string) => { if (+x && +x !== o.cut) { const i = +x - 1; o.cutFlip = v.cam.eye()[i] < (v.bounds.lo[i] + v.bounds.hi[i]) / 2; } o.cut = +x as any; // open towards the camera
-      buildBar(); v.touch(); }), ...(giz && !o.showMesh ? [seg([['w', 'World', 'Handles follow the X, Y and Z axes'], ['l', 'Shape', 'Handles turn with the shape']], () => gizmo.local ? 'l' : 'w', x => { gizmo.local = x === 'l'; drawOver(); })] : []), ...(o.cut ? [el('div', { class: 'cut' }, cutS), b('Flip', o.cutFlip, () => { o.cutFlip = !o.cutFlip; })] : []), el('span', { class: 'grow' }),
+      buildBar(); v.touch(); }), b('Measure', !!doc.measure?.on, () => measuring(!doc.measure?.on), 'Hold a cylinder or box of real size against the piece (M)'), ...(giz && (mSel || !o.showMesh) ? [seg([['w', 'World', 'Handles follow the X, Y and Z axes'], ['l', mSel ? 'Body' : 'Shape', 'Handles turn with the ' + (mSel ? 'measuring body' : 'shape')]], () => gizmo.local ? 'l' : 'w', x => { gizmo.local = x === 'l'; drawOver(); })] : []), ...(o.cut ? [el('div', { class: 'cut' }, cutS), b('Flip', o.cutFlip, () => { o.cutFlip = !o.cutFlip; })] : []), el('span', { class: 'grow' }),
     (() => { const s = el('select', { style: 'width:auto', 'aria-label': 'Preview detail', title: 'Preview detail at rest', onchange: () => { o.res = +s.value; store.set('res', o.res); v.reset(); } }, ...[160, 256, 384, 512].map(n => el('option', { value: String(n), selected: n === o.res }, `Detail ${n}`))); return s; })(), b('Fit', false, frameAll, 'Frame the piece (F)'));
 }
 function drawOver() {
   const dpr = Math.min(2, devicePixelRatio || 1), W = over.clientWidth, H = over.clientHeight; if (over.width !== Math.round(W * dpr) || over.height !== Math.round(H * dpr)) { over.width = Math.round(W * dpr); over.height = Math.round(H * dpr); }
-  const g = over.getContext('2d')!; g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H); const p = doc.parts.find(x => x.id === sel); if (!p || !p.on || v.opt.showMesh || !(showSel || giz)) return;
-  const m = v.cam.viewProj(W / H), c = partCorners(p).map(q => { const w = m[3] * q[0] + m[7] * q[1] + m[11] * q[2] + m[15]; return w > 0 ? [((m[0] * q[0] + m[4] * q[1] + m[8] * q[2] + m[12]) / w * .5 + .5) * W, (.5 - (m[1] * q[0] + m[5] * q[1] + m[9] * q[2] + m[13]) / w * .5) * H] : null; });
-  g.strokeStyle = p.op === 'cut' ? '#e8a07ca0' : '#8cc9b1a0'; g.lineWidth = 1; g.beginPath(); for (let i = 0; i < 8; i++) for (const b of [1, 2, 4]) { const A = c[i], B = c[i | b]; if (!(i & b) && A && B) { g.moveTo(A[0], A[1]); g.lineTo(B[0], B[1]); } } g.globalAlpha = showSel ? 1 : .45; g.stroke(); g.globalAlpha = 1;
-  if (giz) gizmo.draw(g, p, W, H);
+  const g = over.getContext('2d')!; g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H); const p = v.opt.showMesh ? undefined : doc.parts.find(x => x.id === sel && x.on), t = picked(), body = gauge();
+  const m = v.cam.viewProj(W / H), px = (q: number[]): [number, number] | null => { const w = m[3] * q[0] + m[7] * q[1] + m[11] * q[2] + m[15]; return w > 0 ? [((m[0] * q[0] + m[4] * q[1] + m[8] * q[2] + m[12]) / w * .5 + .5) * W, (.5 - (m[1] * q[0] + m[5] * q[1] + m[9] * q[2] + m[13]) / w * .5) * H] : null; };
+  if (body) drawBody(g, body, px, W);
+  if (p && (showSel || giz && !mSel)) { const c = partCorners(p).map(px); g.strokeStyle = p.op === 'cut' ? '#e8a07ca0' : '#8cc9b1a0'; g.lineWidth = 1; g.beginPath(); for (let i = 0; i < 8; i++) for (const b of [1, 2, 4]) { const A = c[i], B = c[i | b]; if (!(i & b) && A && B) { g.moveTo(A[0], A[1]); g.lineTo(B[0], B[1]); } } g.globalAlpha = showSel ? 1 : .45; g.stroke(); g.globalAlpha = 1; }
+  if (t) gizmo.draw(g, t, W, H);
+}
+/** The measuring body's outline and size, visible through the piece. */
+function drawBody(g: CanvasRenderingContext2D, p: Part, px: (q: number[]) => [number, number] | null, W: number) {
+  const R = rotRows(p.rot), at = (x: number, y: number, z: number) => px(R.map((q, i) => p.pos[i] + q[0] * x + q[1] * y + q[2] * z)), lines: ([number, number] | null)[][] = [], r = p.w / 2;
+  if (p.section === 'circle') {
+    for (const z of [0, p.h]) lines.push(Array.from({ length: 73 }, (_, i) => at(r * Math.cos(i * PI / 36), r * Math.sin(i * PI / 36), z)));
+    const e = v.cam.eye().map((c, i) => c - p.pos[i]), x = R[0][0] * e[0] + R[1][0] * e[1] + R[2][0] * e[2], y = R[0][1] * e[0] + R[1][1] * e[1] + R[2][1] * e[2], D = Math.hypot(x, y); // the two lines where the side turns away from the eye
+    if (D > r) for (const s of [-1, 1]) { const a = Math.atan2(y, x) + s * Math.acos(r / D); lines.push([at(r * Math.cos(a), r * Math.sin(a), 0), at(r * Math.cos(a), r * Math.sin(a), p.h)]); }
+  } else { const c = partCorners(p).map(px); for (let i = 0; i < 8; i++) for (const b of [1, 2, 4]) if (!(i & b)) lines.push([c[i], c[i | b]]); }
+  g.save(); g.lineJoin = 'round'; g.beginPath(); let tip: [number, number] | null = null; for (const l of lines) { let pen = false; for (const q of l) { if (!q) { pen = false; continue; } if (pen) g.lineTo(q[0], q[1]); else g.moveTo(q[0], q[1]); pen = true; if (!tip || q[0] > tip[0]) tip = q; } }
+  g.strokeStyle = '#0b0e0f70'; g.lineWidth = 3.2; g.stroke(); g.strokeStyle = fit?.hit ? '#ff8d7a' : '#8fc0ff'; g.lineWidth = 1.4; g.stroke();
+  const n = doc.measure!, s = `${n.type === 'box' ? `${fmt(+n.w.toFixed(1))} × ${fmt(+n.d.toFixed(1))}` : `⌀ ${fmt(+n.w.toFixed(1))}`} × ${fmt(+n.h.toFixed(1))} mm`;
+  if (tip && !gizmo.dragging) { g.font = '600 12px -apple-system, "Segoe UI", system-ui, sans-serif'; const w = g.measureText(s).width + 14, x = Math.max(6, Math.min(W - w - 6, tip[0] + 10)); g.fillStyle = '#14181ad8'; g.beginPath(); g.roundRect(x, tip[1] - 11, w, 22, 6); g.fill(); g.fillStyle = fit?.hit ? '#ffb3a5' : '#c4deff'; g.textBaseline = 'middle'; g.fillText(s, x + 7, tip[1] + .5); }
+  g.restore();
+}
+
+// ---------------------------------------------------------------- measuring body
+let fit: Fit | null = null; const fitEl = el('div', { class: 'fit', role: 'status' }), gauge = () => doc.measure?.on ? gaugePart(doc.measure, doc.scale) : undefined;
+v.onSize = () => { if (!shot) sizes(); };
+v.onFit = f => { const was = fit?.hit; fit = f; showFit(); if (was !== f?.hit) drawOver(); };
+function showFit() {
+  const f = fit, mm = (x: number | null) => x === null ? `over ${REACH} mm` : x < TOUCH ? 'touching' : `${x.toFixed(1)} mm`, row = (a: string, b: string) => [el('dt', {}, a), el('dd', {}, b)];
+  if (!f) { fitEl.replaceChildren(el('b', {}, 'Checking…')); return; }
+  fitEl.replaceChildren(el('b', { class: f.hit ? 'bad' : 'good' }, f.hit ? 'Does not fit here' : f.near === null ? `Nothing within ${REACH} mm` : 'Fits here'), ...(f.near === null && !f.hit ? [] : [el('dl', { class: 'stats' }, ...(f.hit ? [...row('Overlaps by', `up to ${f.deep.toFixed(1)} mm`), ...row('Volume inside', f.volume < .1 ? 'under 0.1 cm³' : `about ${f.volume.toFixed(f.volume < 10 ? 1 : 0)} cm³`)] : [...row('Beside it', mm(f.side)), ...row('Above', mm(f.above)), ...row('Below', mm(f.below))]))]));
+}
+function measuring(on: boolean) { if (on && !doc.measure) doc.measure = newMeasure(doc); if (doc.measure) doc.measure.on = on; giz = mSel = on; fit = null; if (!on) { gizmo.hot = null; gpu.classList.remove('grab', 'spin'); } buildMeasure(); buildBar(); v.touch(); drawOver(); commit(); }
+function buildMeasure() {
+  const m = doc.measure; card.hidden = !m?.on; if (!m?.on) { card.replaceChildren(); return; }
+  const mh: Hooks = { live: () => { for (const k of ['w', 'd', 'h'] as const) m[k] = Math.max(.5, m[k]); v.touch(); drawOver(); }, commit: () => { v.touch(); commit(); }, rebuild: () => buildMeasure() }, D = (l: string, k: 'w' | 'd' | 'h') => num(mh, l, m, k, { min: 1, max: 500, log: true, step: .5, title: 'mm, real size: it is compared with the exported file' });
+  const put = (f: () => void) => { f(); giz = mSel = true; refresh(); buildBar(); mh.live(); mh.commit(); };
+  card.replaceChildren(seg([['cylinder', 'Cylinder'], ['box', 'Box']], () => m.type, x => { m.type = x; if (x === 'box') m.d = m.w; buildMeasure(); mh.live(); mh.commit(); }), ...(m.type === 'box' ? [D('Width', 'w'), D('Depth', 'd')] : [D('Diameter', 'w')]), D('Height', 'h'), triple(mh, 'Position', m.pos, .5), triple(mh, 'Rotate', m.rot, 1),
+    el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn', title: 'Stands it on the floor of the first hollow shape', onclick: () => put(() => { const q = measureSpot(doc); for (let i = 0; i < 3; i++) { m.pos[i] = q[i]; m.rot[i] = 0; } }) }, 'Put inside'), el('button', { type: 'button', class: 'btn', onclick: () => measuring(false) }, 'Close')), fitEl);
+  showFit();
 }
 let showSel = false, selT = 0; left.addEventListener('pointerdown', () => { showSel = true; drawOver(); clearTimeout(selT); }); left.addEventListener('pointerup', () => { clearTimeout(selT); selT = window.setTimeout(() => { showSel = false; drawOver(); }, 1600); });
 const ptr = new Map<number, [number, number]>();
-const local = (e: MouseEvent): [number, number] => { const b = gpu.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }, picked = () => giz && !v.opt.showMesh ? doc.parts.find(p => p.id === sel && p.on) : undefined;
+const local = (e: MouseEvent): [number, number] => { const b = gpu.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }, picked = () => !giz ? undefined : mSel ? gauge() : v.opt.showMesh ? undefined : doc.parts.find(p => p.id === sel && p.on);
 let down: [number, number] = [0, 0], travel = 0, clicked: { at: [number, number]; id: string } | null = null;
 function hover(e: PointerEvent) { const p = picked(), t = p && e.type !== 'pointerleave' ? gizmo.hit(p, ...local(e), gpu.clientWidth, gpu.clientHeight) : null; if (t?.k !== gizmo.hot?.k || t?.i !== gizmo.hot?.i) { gizmo.hot = t; drawOver(); } gpu.classList.toggle('grab', !!t && t.k !== 'turn'); gpu.classList.toggle('spin', t?.k === 'turn'); }
 function dropGizmo() { if (!gizmo.dragging) return; gizmo.end(); commit(); drawOver(); }
@@ -196,18 +242,18 @@ gpu.addEventListener('pointerleave', e => { if (!ptr.size && !gizmo.dragging) ho
 gpu.addEventListener('pointerdown', e => { gpu.focus({ preventScroll: true }); if (gizmo.dragging) return; gpu.setPointerCapture(e.pointerId); down = [e.clientX, e.clientY]; travel = 0; const p = picked();
   if (p && e.button === 0 && !ptr.size) { const t = gizmo.hit(p, ...local(e), gpu.clientWidth, gpu.clientHeight, e.pointerType === 'touch' ? 16 : 7); if (t) { gizmo.hot = t; gizmo.begin(p, t, ...local(e), gpu.clientWidth, gpu.clientHeight); travel = 99; drawOver(); return; } }
   ptr.set(e.pointerId, [e.clientX, e.clientY]); });
-// A click picks the shape under the pointer; clicking the same spot again goes to the one behind it; clicking nothing puts the handles away.
-gpu.addEventListener('click', e => { if (travel > 4 || e.detail > 1 || v.opt.showMesh) return; const [x, y] = local(e), { o, d } = rayAt(v.cam, x, y, gpu.clientWidth, gpu.clientHeight), l = pickParts(doc.parts, o, d); if (!l.length) { hideGizmo(); return; }
-  const same = giz && clicked && Math.hypot(clicked.at[0] - x, clicked.at[1] - y) < 6 && clicked.id === sel, p = same ? l[(l.findIndex(q => q.id === sel) + 1) % l.length] : l[0]; clicked = { at: [x, y], id: p.id }; select(p.id); });
-function hideGizmo() { if (!giz) return; giz = false; gizmo.hot = null; gpu.classList.remove('grab', 'spin'); buildBar(); drawOver(); }
-gpu.addEventListener('pointermove', e => { if (gizmo.dragging) { const q = picked(); if (q) { gizmo.move(q, ...local(e), e.shiftKey); refresh(); h.live(); drawOver(); } return; } travel = Math.max(travel, Math.hypot(e.clientX - down[0], e.clientY - down[1])); const p = ptr.get(e.pointerId); if (!p) { hover(e); return; } const dx = e.clientX - p[0], dy = e.clientY - p[1];
+// A click picks the shape under the pointer; clicking the same spot again goes to the one behind it; clicking nothing puts the handles away. The measuring body comes first, since it mostly sits inside.
+gpu.addEventListener('click', e => { const body = gauge(); if (travel > 4 || e.detail > 1 || v.opt.showMesh && !body) return; const [x, y] = local(e), { o, d } = rayAt(v.cam, x, y, gpu.clientWidth, gpu.clientHeight), l = [...body ? pickParts([body], o, d) : [], ...v.opt.showMesh ? [] : pickParts(doc.parts, o, d)], now = mSel ? GAUGE : sel; if (!l.length) { hideGizmo(); return; }
+  const same = giz && clicked && Math.hypot(clicked.at[0] - x, clicked.at[1] - y) < 6 && clicked.id === now, p = same ? l[(l.findIndex(q => q.id === now) + 1) % l.length] : l[0]; clicked = { at: [x, y], id: p.id }; select(p.id); });
+function hideGizmo() { if (!giz) return; giz = mSel = false; gizmo.hot = null; gpu.classList.remove('grab', 'spin'); buildBar(); drawOver(); }
+gpu.addEventListener('pointermove', e => { if (gizmo.dragging) { const q = picked(); if (q) { gizmo.move(q, ...local(e), e.shiftKey); refresh(); if (mSel) v.touch(); else h.live(); drawOver(); } return; } travel = Math.max(travel, Math.hypot(e.clientX - down[0], e.clientY - down[1])); const p = ptr.get(e.pointerId); if (!p) { hover(e); return; } const dx = e.clientX - p[0], dy = e.clientY - p[1];
   if (ptr.size === 2) { const o = [...ptr].find(([i]) => i !== e.pointerId)![1], d0 = Math.hypot(p[0] - o[0], p[1] - o[1]), d1 = Math.hypot(e.clientX - o[0], e.clientY - o[1]); v.cam.zoom(d0 / Math.max(1, d1)); v.cam.pan(dx / 2, dy / 2, gpu.clientHeight); }
   else if (e.shiftKey || e.buttons & 6) v.cam.pan(dx, dy, gpu.clientHeight); else v.cam.orbit(dx, dy); ptr.set(e.pointerId, [e.clientX, e.clientY]); v.touch(); drawOver(); });
 for (const t of ['pointerup', 'pointercancel'] as const) gpu.addEventListener(t, e => { ptr.delete(e.pointerId); dropGizmo(); }); gpu.addEventListener('contextmenu', e => e.preventDefault());
 gpu.addEventListener('wheel', e => { e.preventDefault(); v.cam.zoom(Math.exp(Math.max(-60, Math.min(60, e.deltaY)) * (e.ctrlKey ? .01 : .0022))); v.touch(); drawOver(); }, { passive: false }); gpu.addEventListener('dblclick', frameAll);
 new ResizeObserver(() => { v.touch(); drawOver(); }).observe(mainEl);
 addEventListener('keydown', e => { const t = e.target as HTMLElement; if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (!lib.open) { (document.activeElement as HTMLElement | null)?.blur(); keep(); } return; } if (lib.open || gizmo.dragging) return; if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { if (t.matches('input[type=text],textarea,.name,.trip input')) return; e.preventDefault(); step(e.shiftKey ? 1 : -1); return; } if (e.metaKey || e.ctrlKey || e.altKey || t.matches('input:not([type=range]):not([type=checkbox]),textarea,select')) return;
-  if (e.key === 'f') frameAll(); else if (e.key === 'r') explore(1); else if (e.key === 'v') explore(mut.v); else if (e.key === 's') snap(); else if (e.key === 'Escape') hideGizmo(); else if ((e.key === 'Delete' || e.key === 'Backspace') && picked() && (t === gpu || t === document.body)) { const i = doc.parts.findIndex(p => p.id === sel); doc.parts.splice(i, 1); sel = doc.parts[Math.max(0, i - 1)]?.id ?? ''; hideGizmo(); rebuild(); edited(); commit(); } });
+  if (e.key === 'f') frameAll(); else if (e.key === 'r') explore(1); else if (e.key === 'v') explore(mut.v); else if (e.key === 's') snap(); else if (e.key === 'm') measuring(!doc.measure?.on); else if (e.key === 'Escape') hideGizmo(); else if (mSel && picked() && (e.key === 'Delete' || e.key === 'Backspace') && (t === gpu || t === document.body)) measuring(false); else if ((e.key === 'Delete' || e.key === 'Backspace') && picked() && (t === gpu || t === document.body)) { const i = doc.parts.findIndex(p => p.id === sel); doc.parts.splice(i, 1); sel = doc.parts[Math.max(0, i - 1)]?.id ?? ''; hideGizmo(); rebuild(); edited(); commit(); } });
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer?.files[0]; if (f) openFile(f); });
 
 // ---------------------------------------------------------------- snapshots
@@ -261,6 +307,6 @@ if (work.id) projects.get(work.id).then(p => { if (p) work.saved = docKey(p.doc)
 v.onStats = s => { stats = s; histDraw(); };
 v.onError = toast; v.opt.res = store.get('res') ?? 256;
 rebuild(); buildBar(); buildSnaps(); ui(); commit();
-let frames = 0, fpsT = performance.now(), fps = 0; const cnt = () => { frames++; const n = performance.now(); if (n - fpsT > 500) { fps = frames / (n - fpsT) * 1000; frames = 0; fpsT = n; const i = v.info(); if (i) hud.textContent = `${v.bounds.hi.map((x, k) => (x - v.bounds.lo[k]).toFixed(0)).join(' × ')} mm    ${v.busy ? 'refining' : i.exact ? 'exact surface' : 'compiling exact surface'}    ${fps.toFixed(0)} fps`; } requestAnimationFrame(cnt); }; requestAnimationFrame(cnt);
+let frames = 0, fpsT = performance.now(), fps = 0; const cnt = () => { frames++; const n = performance.now(); if (n - fpsT > 500) { fps = frames / (n - fpsT) * 1000; frames = 0; fpsT = n; const i = v.info(); if (i) hud.textContent = `${fin.map(x => x.toFixed(0)).join(' × ')} mm${doc.scale === 1 ? '' : ` at ×${fmt(+doc.scale.toFixed(3))}`}    ${v.busy ? 'refining' : i.exact ? 'exact surface' : 'compiling exact surface'}    ${fps.toFixed(0)} fps`; } requestAnimationFrame(cnt); }; requestAnimationFrame(cnt);
 v.init().then(() => { frameAll(); v.setDoc(doc, false); }, e => { hud.textContent = ''; toast(e.message); });
 (window as any).clay = { v, get doc() { return doc; }, load, PRESETS, fmt }; // for the console and tests

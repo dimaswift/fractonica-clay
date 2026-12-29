@@ -35,9 +35,49 @@ export const OCC = /* wgsl */`
   o[id.x + nb.x * (id.y + nb.y * id.z)] = select(0u, 1u, m > 0.0);
 }`;
 
+/** The true outer size of the piece: how far solid voxels reach each way, carried on to where the surface crosses towards the empty neighbour. In 1/256 voxel. */
+export const EXTENT = /* wgsl */`
+@group(0) @binding(0) var t: texture_3d<f32>;
+@group(0) @binding(1) var<storage, read_write> o: array<atomic<i32>, 6>;
+@group(0) @binding(2) var<uniform> d: vec4u;
+@compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id >= d.xyz)) { return; } let p = vec3i(id); let v = textureLoad(t, p, 0).x; if (v <= 0.0) { return; }
+  for (var a = 0u; a < 3u; a++) { var e = vec3i(0); e[a] = 1; let top = vec3i(d.xyz) - 1;
+    let m = textureLoad(t, max(p - e, vec3i(0)), 0).x; let n = textureLoad(t, min(p + e, top), 0).x; let c = f32(id[a]) + 0.5;
+    if (m <= 0.0) { atomicMin(&o[a], i32((c - v / (v - m)) * 256.0)); } if (n <= 0.0) { atomicMax(&o[a + 3u], i32((c + v / (v - n)) * 256.0)); } }
+}`;
+/** How near the piece comes to the measuring body, and how much of it is inside. Samples the exact solid on a grid around the body; wherever the
+ * surface is close to a sample, Newton steps land on it, so the distances are far finer than the grid. Distances go out in thousandths of a unit. */
+export const FIT = (s: Scene) => s.wgsl + /* wgsl */`
+struct F { r0: vec4f, r1: vec4f, r2: vec4f, h: vec4f, step: f32, tol: f32, pad: vec2f, dim: vec3u }
+@group(0) @binding(1) var<uniform> f: F;
+@group(0) @binding(2) var<storage, read_write> o: array<atomic<i32>, 5>;   // nearest anywhere, beside, above, below; samples inside
+fn beside(q: vec3f) -> f32 { if (f.h.w < 1.5) { return length(q.xy) - f.h.x; } let a = abs(q.xy) - f.h.xy; return length(max(a, vec2f(0.0))) + min(max(a.x, a.y), 0.0); }
+fn away(q: vec3f) -> f32 { let w = vec2f(beside(q), abs(q.z) - f.h.z); return length(max(w, vec2f(0.0))) + min(max(w.x, w.y), 0.0); }
+fn note(q: vec3f) { let b = beside(q); let z = abs(q.z) - f.h.z; atomicMin(&o[0], i32(away(q) * 1000.0));
+  if (z < -f.tol) { atomicMin(&o[1], i32(b * 1000.0)); } else if (b < -f.tol) { if (q.z > 0.0) { atomicMin(&o[2], i32(z * 1000.0)); } else { atomicMin(&o[3], i32(z * 1000.0)); } } }
+fn slope(p: vec3f, e: f32) -> vec4f { var r = vec4f(0.0); for (var i = 0u; i < 4u; i++) { let k = vec3f(vec3u((i + 3u) & 2u, i & 2u, (i << 1u) & 2u)) - 1.0; let v = solid(p + k * e); r += vec4f(k * v, v); } return r / vec4f(vec3f(4.0 * e), 4.0); }
+@compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id >= f.dim)) { return; } let q = (vec3f(id) + 0.5 - 0.5 * vec3f(f.dim)) * f.step;
+  let l = q - vec3f(f.r0.w, f.r1.w, f.r2.w); let p = l.x * f.r0.xyz + l.y * f.r1.xyz + l.z * f.r2.xyz; let v = solid(p);
+  if (v > 0.0) { note(q); if (away(q) < 0.0) { atomicAdd(&o[4], 1); } }
+  if (abs(v) > 12.0 * f.step) { return; }
+  var x = p; var last = 1e9;
+  for (var i = 0; i < 5; i++) { let g = slope(x, max(0.01, 0.01 * f.step)); let g2 = dot(g.xyz, g.xyz); if (g2 < 1e-10) { return; } let d = -g.w * g.xyz / g2; last = length(d); x += d; if (distance(x, p) > 1.8 * f.step) { return; } if (last < 1e-4) { break; } }
+  if (last < 0.01) { let e = vec4f(x, 1.0); note(vec3f(dot(f.r0, e), dot(f.r1, e), dot(f.r2, e))); }
+}`;
+
+export const VIEW_FLOATS = 84;
 export const VIEW_STRUCT = /* wgsl */`
 struct View { inv: mat4x4f, vp: mat4x4f, eye: vec3f, frame: f32, lo: vec3f, h: f32, hi: vec3f, groundZ: f32, size: vec2f, jitter: vec2f,
-  pad0: vec3f, cut: f32, cutN: vec3f, cutD: f32, flags: vec4f, center: vec3f, radius: f32, dim: vec3f, unit: f32 }`;   // flags: tint, moving, ground, exact
+  scale: f32, touch: f32, pad0: f32, cut: f32, cutN: vec3f, cutD: f32, flags: vec4f, center: vec3f, radius: f32, dim: vec3f, unit: f32,
+  g0: vec4f, g1: vec4f, g2: vec4f, gh: vec4f }`;   // flags: tint, moving, ground, exact. g: the measuring body, see gaugeRows; gh.w = 0 when there is none
+
+/** The measuring body: red where the piece runs through it. */
+const GAUGE = /* wgsl */`
+fn toG(q: vec4f) -> vec3f { return vec3f(dot(V.g0, q), dot(V.g1, q), dot(V.g2, q)); }
+fn clash(c: vec3f, p: vec3f) -> vec3f { if (V.gh.w < 0.5) { return c; } let q = abs(toG(vec4f(p, 1.0))); let h = V.gh.xyz - V.touch;
+  let within = q.z < h.z && select(q.x < h.x && q.y < h.y, length(q.xy) < h.x, V.gh.w < 1.5); return select(c, mix(c, vec3f(0.95, 0.05, 0.03) * (0.3 + dot(c, vec3f(0.3, 0.6, 0.1))), 0.85), within); }`;
 
 /** The look's uniform block, packed by packLook: 0 base rgb, rough | 1 top rgb, rough | 2 base metal, top metal, drive, at | 3 soft, bands, reach, grain
  * | 4 glaze rgb, amount | 5 depth, rough, drive, pool | 6 film, nm, vary, backdrop | 7 key direction, size | 8 key colour, cos turn | 9 sky inner, sin turn | 10 sky outer, brightness | 11 1/steepness */
@@ -57,7 +97,7 @@ fn ramp(t0: f32) -> vec3f { let t = clamp(t0, 0.0, 1.0);   // field colours: dee
   if (t < 0.33) { return mix(a, b, t / 0.33); } if (t < 0.66) { return mix(b, c, (t - 0.33) / 0.33); } return mix(c, d, (t - 0.66) / 0.34); }`;
 
 /** exact = false needs no scene code, so it can draw while the scene's own shader is still compiling. */
-export const RAY = (s: Scene | null) => (s ? s.wgsl + GRAD : '') + VIEW_STRUCT + LOOKB(5) + SKY + /* wgsl */`
+export const RAY = (s: Scene | null) => (s ? s.wgsl + GRAD : '') + VIEW_STRUCT + LOOKB(5) + SKY + GAUGE + /* wgsl */`
 @group(0) @binding(1) var<uniform> V: View;
 @group(0) @binding(2) var vol: texture_3d<f32>;
 @group(0) @binding(3) var smp: sampler;
@@ -150,6 +190,16 @@ fn light(p: vec3f, n: vec3f, rd: vec3f, m: Mat, shiny: bool, px: vec2f) -> vec3f
   } else { col *= 1.0 - Fc; }
   return col;
 }
+/** The measuring body over a picture whose surface is far along the ray: clear glass, denser where seen at a slant. */
+fn ghost(c: vec3f, ro: vec3f, rd: vec3f, far: f32) -> vec3f {
+  if (V.gh.w < 0.5) { return c; } let o = toG(vec4f(ro, 1.0)); var d = toG(vec4f(rd, 0.0)); d = select(d, vec3f(1e-6), abs(d) < vec3f(1e-6)); let h = V.gh.xyz;
+  let a = (-sign(d) * h - o) / d; let b = (sign(d) * h - o) / d; var t = vec2f(a.z, b.z); var k = vec2f(abs(d.z)); var s: vec2f; var ks: vec2f;
+  if (V.gh.w < 1.5) { let A = dot(d.xy, d.xy); let B = dot(o.xy, d.xy); let D = B * B - A * (dot(o.xy, o.xy) - h.x * h.x); if (D <= 0.0) { return c; } let r = sqrt(D); s = vec2f(-B - r, -B + r) / A; ks = vec2f(r / h.x); }
+  else { s = vec2f(max(a.x, a.y), min(b.x, b.y)); ks = vec2f(select(abs(d.y), abs(d.x), a.x > a.y), select(abs(d.y), abs(d.x), b.x < b.y)); }
+  if (s.x > t.x) { t.x = s.x; k.x = ks.x; } if (s.y < t.y) { t.y = s.y; k.y = ks.y; } if (t.y <= max(t.x, 0.0)) { return c; }
+  var out = c; for (var i = 1; i >= 0; i--) { if (t[i] > 0.0 && t[i] < far) { out = mix(out, vec3f(0.13, 0.42, 0.95), mix(0.16, 0.62, pow(1.0 - min(k[i], 1.0), 2.5))); } }
+  return out;
+}
 @fragment fn fs(@builtin(position) fc: vec4f) -> @location(0) vec4f {
   let uv = (fc.xy + V.jitter) / V.size; let nd = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
   let f4 = V.inv * vec4f(nd, 1.0, 1.0); let ro = V.eye; let rd = normalize(f4.xyz / f4.w - ro);
@@ -180,19 +230,20 @@ ${s ? /* wgsl */`
     if (V.flags.x > 0.5) { m = plain(tint(p) * select(1.0, 0.8, cap), 0.6); }
     else if (cap) { let l = levelAt(); let f = (field(p) - l.x) / l.y * 3.0; let alb = mix(L[0].xyz, vec3f(0.3), L[2].x) * 0.55; m = plain(mix(alb, alb * 1.5, smoothstep(0.15, 0.02, abs(fract(f + 0.5) - 0.5))), 0.8); }
     else { m = material(p, n); }
-    return vec4f(light(p, n, rd, m, !cap, fc.xy), 1.0);
+    return vec4f(clash(ghost(light(p, n, rd, m, !cap, fc.xy), ro, rd, t), p), 1.0);
   }
+  var far = 1e9;
   var col = sky(uv); if (L[6].w > 0.5) { col = min(around(rd, 2.2).rgb, vec3f(3.0)) * 0.8; }
   if (V.flags.z > 0.5 && rd.z < -1e-4 && ro.z > V.groundZ) {
     let t = (V.groundZ - ro.z) / rd.z; let p = ro + rd * t; let r = length(p.xy - V.center.xy) / V.radius; let k = 1.0 - smoothstep(1.4, 4.2, r);
-    if (k > 0.0) {
-      let fw = max(t * length(rd.xy) / -rd.z * 0.0011, t * 0.0009); let g10 = abs(fract(p.xy / 10.0 + 0.5) - 0.5) * 10.0; let g50 = abs(fract(p.xy / 50.0 + 0.5) - 0.5) * 50.0;
+    if (k > 0.0) { far = t;
+      let fw = V.scale * max(t * length(rd.xy) / -rd.z * 0.0011, t * 0.0009); let e = p.xy * V.scale; let g10 = abs(fract(e / 10.0 + 0.5) - 0.5) * 10.0; let g50 = abs(fract(e / 50.0 + 0.5) - 0.5) * 50.0;   // squares of 10 and 50 mm in the exported file
       let l1 = 1.0 - smoothstep(0.0, fw * 1.3, min(g10.x, g10.y)); let l5 = 1.0 - smoothstep(0.0, fw * 1.3, min(g50.x, g50.y));
       let lit = light(vec3f(p.xy, V.groundZ + 0.02), vec3f(0.0, 0.0, 1.0), rd, plain(vec3f(0.135, 0.142, 0.147), 1.0), false, fc.xy);
       col = mix(col, lit * (1.0 + 0.10 * l1 * clamp(1.5 - fw, 0.0, 1.0) + 0.15 * l5), k);
     }
   }
-  return vec4f(col, 1.0);
+  return vec4f(ghost(col, ro, rd, far), 1.0);
 }`;
 
 const TONE = /* wgsl */`fn tone(c: vec3f) -> vec3f { let x = c * 0.92; let y = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14); return pow(clamp(y, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2)); }`;
@@ -203,7 +254,7 @@ struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f }
 @fragment fn fs(o: O) -> @location(0) vec4f { let d = fract(52.9829189 * fract(dot(o.p.xy, vec2f(0.06711056, 0.00583715)))) - 0.5; return vec4f(tone(textureSampleLevel(t, s, min(o.uv * k.xy, k.xy - k.zw), 0.0).xyz) + d / 255.0, 1.0); }`;
 
 /** The exported mesh itself: flat facet normals, so what you see is what is in the file. */
-export const MESH = VIEW_STRUCT + LOOKB(4) + SKY + TONE + /* wgsl */`
+export const MESH = VIEW_STRUCT + LOOKB(4) + SKY + GAUGE + TONE + /* wgsl */`
 @group(0) @binding(0) var<uniform> V: View; @group(0) @binding(1) var<storage, read> P: array<f32>; @group(0) @binding(2) var<storage, read> I: array<u32>; @group(0) @binding(3) var<uniform> W: vec4f;
 struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) b: vec3f, @location(2) @interpolate(flat) n: vec3f }
 fn pt(i: u32) -> vec3f { let k = I[i] * 3u; return vec3f(P[k], P[k + 1u], P[k + 2u]); }
@@ -215,7 +266,7 @@ fn pt(i: u32) -> vec3f { let k = I[i] * 3u; return vec3f(P[k], P[k + 1u], P[k + 
   let nv = max(dot(n, -rd), 1e-3); let r = reflect(rd, n); let rough = L[0].w; let coat = L[4].w; let Fc = coat * schlick(vec3f(0.04), nv).x; alb *= pow(max(L[4].xyz, vec3f(0.004)), vec3f(L[5].x * coat));
   var c = (1.0 - Fc) * (alb * (1.0 - metal) * (L[8].rgb * max(dot(n, L[7].xyz), 0.0) + ambient(n, 5.0)) + roughF(mix(vec3f(0.04), alb, metal), nv, rough) * around(r, 5.0 * rough).rgb * 0.8) + Fc * around(r, 5.0 * L[5].y).rgb;
   if (W.x > 0.5) { let e = smoothstep(vec3f(0.0), fw * 1.1, o.b); let den = max(fw.x, max(fw.y, fw.z)); c = mix(mix(c, vec3f(0.01, 0.03, 0.03), 0.75 * (1.0 - smoothstep(0.25, 0.8, den))), c, min(e.x, min(e.y, e.z))); }
-  return vec4f(tone(c), 1.0);
+  return vec4f(tone(clash(c, o.w)), 1.0);
 }
 struct B { @builtin(position) p: vec4f, @location(0) uv: vec2f }
 @vertex fn bvs(@builtin(vertex_index) i: u32) -> B { let q = vec2f(f32(i & 1u) * 2.0, f32(i >> 1u) * 2.0); return B(vec4f(q * 2.0 - 1.0, 1.0, 1.0), vec2f(q.x, 1.0 - q.y)); }

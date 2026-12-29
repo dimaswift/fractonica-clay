@@ -2,7 +2,7 @@ import { device } from './gpu.ts';
 import { evalAt } from './gpu-tests.ts';
 import { PRESETS } from '../src/core/presets.ts';
 import { compile, U_VEC4 } from '../src/core/scene.ts';
-import { RAY } from '../src/gpu/shaders.ts';
+import { RAY, VIEW_FLOATS } from '../src/gpu/shaders.ts';
 import { bakeEnv, ENV_LEVELS, ENV_WGSL } from '../src/gpu/env.ts';
 import { DRIVES, ENVS, lookDefaults, MATERIALS, normaliseLook, packLook } from '../src/core/look.ts';
 import { Viewer } from '../src/gpu/viewer.ts';
@@ -36,7 +36,7 @@ export async function lookTests(check: Check) {
     const doc = PRESETS.find(p => p.name === 'Vase')!.make(), s = compile(doc), k = doc.kernel, unit = doc.map.unit, e = .05 * unit, pts = dirs(300).map((d, i) => [d[0] * 25 + i % 7, d[1] * 25, 60 + d[2] * 50]), nor = dirs(300).map((_, i, a) => a[(i * 7) % 300]);
     const f = async (o: number[]) => evalAt(dev, doc, pts.map(p => p.map((v, i) => v + o[i] * e)), 'field(p)'), T = [[1, -1, -1], [-1, -1, 1], [-1, 1, -1], [1, 1, 1]], c = await f([0, 0, 0]), q = await Promise.all(T.map(f)), lv = await evalAt(dev, doc, [[0, 0, 0]], 'levelAt().x'), rg = await evalAt(dev, doc, [[0, 0, 0]], 'levelAt().y'), s0 = 3.5 * k.rate / 15 * k.scale / .0433;
     const want = pts.map((_, i) => { const g = [0, 1, 2].map(a => T.reduce((z, t, j) => z + t[a] * q[j][i], 0) / 4 / .05 / rg[0] / s0), l = Math.hypot(...g), lap = 2 * (q.reduce((z, v) => z + v[i], 0) / 4 - c[i]) / .0025 / rg[0] / s0 / s0; return { value: .5 + .5 * Math.tanh((c[i] - lv[0]) / rg[0]), slope: l / (1 + l), ridge: .5 - .5 * Math.tanh(.6 * lap), facing: .5 + .5 * g.reduce((z, v, a) => z + v * nor[i][a], 0) / l, updown: .5 + .5 * g[2] / l }; });
-    const u = dev.createBuffer({ size: U_VEC4 * 16, usage: 0x48 }), vw = dev.createBuffer({ size: 272, usage: 0x48 }), lk = dev.createBuffer({ size: 192, usage: 0x48 }); dev.queue.writeBuffer(u, 0, s.uniforms as any); const va = new Float32Array(68); va[67] = unit; dev.queue.writeBuffer(vw, 0, va); const bad: string[] = []; let worst = 0;
+    const u = dev.createBuffer({ size: U_VEC4 * 16, usage: 0x48 }), vw = dev.createBuffer({ size: VIEW_FLOATS * 4, usage: 0x48 }), lk = dev.createBuffer({ size: 192, usage: 0x48 }); dev.queue.writeBuffer(u, 0, s.uniforms as any); const va = new Float32Array(VIEW_FLOATS); va[67] = unit; dev.queue.writeBuffer(vw, 0, va); const bad: string[] = []; let worst = 0;
     for (const [d] of DRIVES) {
       const l = lookDefaults(); Object.assign(l.mat, { by: d, at: .5, soft: .5, bands: 0, reach: .05, base: { color: '#000000', rough: 0, metal: 0 }, top: { color: '#ffffff', rough: 1, metal: 1 } }); const P = packLook(l, k); dev.queue.writeBuffer(lk, 0, P); // metal then equals the layer mask, smoothstep(0, 1, measure)
       const N = nor.map(n => n.map(v => v.toFixed(6)).join(',')), got = await run(dev, RAY(s) + `\nconst NN = array<vec3f, 300>(${N.map(n => `vec3f(${n})`).join(',')});` + IO('var nn = NN; pout[id.x] = vec4f(material(p, nn[id.x]).metal);'), pts, [[0, { buffer: u }], [1, { buffer: vw }], [5, { buffer: lk }]]);

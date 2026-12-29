@@ -5,13 +5,14 @@
  */
 import type { Doc, V3 } from '../core/doc.ts';
 import { compile, U_VEC4, type Scene } from '../core/scene.ts';
-import { FILL, STATS, OCC, RAY, BLIT, MESH, BRICK } from './shaders.ts';
+import { EXTENT, FILL, FIT, STATS, OCC, RAY, BLIT, MESH, BRICK, VIEW_FLOATS } from './shaders.ts';
 import { bakeEnv } from './env.ts';
 import { LOOK_VEC4, packLook, lookDefaults, type Env } from '../core/look.ts';
+import { gaugeRows, REACH, TOUCH, type Fit } from '../core/measure.ts';
 import { Camera, invert4 } from './camera.ts';
 import type { Mesh } from '../mesh/mesher.ts';
 
-interface Bundle { fill?: GPUComputePipeline; stats?: GPUComputePipeline; ray?: GPURenderPipeline; ready: Promise<void>; used: number }
+interface Bundle { fit?: Promise<GPUComputePipeline>; fill?: GPUComputePipeline; stats?: GPUComputePipeline; ray?: GPURenderPipeline; ready: Promise<void>; used: number }
 interface Slot { u: GPUBuffer; tex?: GPUTexture; occ?: GPUBuffer; cap: V3; dim: V3; lo: V3; h: number; bundle?: Bundle; scene?: Scene }
 export interface FieldStats { level: number; range: number; min: number; max: number; hist: number[] }
 export interface ViewOptions { tint: boolean; ground: boolean; cut: 0 | 1 | 2 | 3; cutAt: number; cutFlip: boolean; res: number; wire: boolean; showMesh: boolean }
@@ -20,7 +21,7 @@ const STATS_N = 28, SAMPLES = 72, FILL_BYTES = 1 << 25;
 
 export class Viewer {
   cam = new Camera(); opt: ViewOptions = { tint: false, ground: true, cut: 0, cutAt: .5, cutFlip: false, res: 256, wire: false, showMesh: false };
-  onStats: (s: FieldStats) => void = () => {}; onInfo: (s: string) => void = () => {}; onFrame: () => void = () => {}; onError: (e: string) => void = () => {};
+  onStats: (s: FieldStats) => void = () => {}; onInfo: (s: string) => void = () => {}; onFit: (f: Fit | null) => void = () => {}; onSize: () => void = () => {}; onFrame: () => void = () => {}; onError: (e: string) => void = () => {};
   scene?: Scene; bounds: { lo: V3; hi: V3 } = { lo: [0, 0, 0], hi: [1, 1, 1] };
   private dev!: GPUDevice; private ctx!: GPUCanvasContext; private fmt!: GPUTextureFormat;
   private bundles = new Map<string, Bundle>(); private slots!: [Slot, Slot]; private front = 0; private shown = false;
@@ -30,6 +31,8 @@ export class Viewer {
   private n = 0; private tile = 0; private tiles = 1; private tileExact = false; private haveAcc = false; private dirty = true; private movedAt = -1e9; private editedAt = -1e9; private scale = .75;
   private doc!: Doc; private want = 0; private done = -1; private running = false; private job?: { slot: Slot; z: number; n: number; gen: number; res: number }; private filledRes = 0; private filledGen = -1;
   private nsFill = 1.5; private msRay = 8; private ts?: { q: GPUQuerySet; r: GPUBuffer; m: GPUBuffer; busy: boolean };
+  private extP?: GPUComputePipeline; private ext?: { gen: number; size: V3 };
+  private fitKey = ''; private fitAt = 0; private fitFine = false; private fitting = false; private fitB?: GPUBuffer[];
   private mesh?: { p: GPUBuffer; i: GPUBuffer; n: number }; private thumbs: ((c: HTMLCanvasElement) => void)[] = []; private canvas: HTMLCanvasElement;
   constructor(canvas: HTMLCanvasElement) { this.canvas = canvas; }
 
@@ -42,7 +45,7 @@ export class Viewer {
     d.lost.then(i => { if (i.reason !== 'destroyed') this.onError('The GPU was reset. Reload the page to continue; your work is saved.'); });
     this.ctx = this.canvas.getContext('webgpu')!; this.fmt = navigator.gpu.getPreferredCanvasFormat(); this.ctx.configure({ device: d, format: this.fmt, alphaMode: 'opaque' });
     const B = GPUBufferUsage, b = (size: number, usage: number) => d.createBuffer({ size, usage }), uni = (n: number) => b(n, B.UNIFORM | B.COPY_DST);
-    this.gu = uni(48); this.su = uni(32); this.du = uni(16); this.view = uni(272); this.bu = uni(16); this.wu = uni(16); this.lu = uni(LOOK_VEC4 * 16);
+    this.gu = uni(48); this.su = uni(32); this.du = uni(16); this.view = uni(VIEW_FLOATS * 4); this.bu = uni(16); this.wu = uni(16); this.lu = uni(LOOK_VEC4 * 16);
     this.fb = b(FILL_BYTES, B.STORAGE | B.COPY_SRC); this.sb = b(STATS_N ** 3 * 4, B.STORAGE | B.COPY_SRC); this.sr = b(STATS_N ** 3 * 4, B.MAP_READ | B.COPY_DST);
     const slot = (): Slot => ({ u: uni(U_VEC4 * 16), cap: [0, 0, 0], dim: [1, 1, 1], lo: [0, 0, 0], h: 1 }); this.slots = [slot(), slot()];
     this.smp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
@@ -129,12 +132,40 @@ export class Viewer {
     j.z += m; const last = j.z >= j.n;
     if (last) { this.dev.queue.writeBuffer(this.du, 0, new Uint32Array([...slot.dim, 0])); const o = en.beginComputePass(); o.setPipeline(this.occP); o.setBindGroup(0, this.bind(this.occP, [slot.tex!, slot.occ!, this.du])); o.dispatchWorkgroups(...(slot.dim.map(v => Math.ceil(Math.ceil(v / BRICK) / 4)) as V3)); o.end(); }
     this.time(en, t, 0, ms => { this.nsFill = this.nsFill * .5 + .5 * Math.max(.02, ms * 1e6 / (per * m)); });
-    if (last) { this.job = undefined; this.front = 1 - this.front; this.shown = true; this.filledRes = j.res; this.filledGen = j.gen; this.bounds = { lo: slot.scene!.lo, hi: slot.scene!.hi }; this.reset(); }
+    if (last) { this.job = undefined; this.front = 1 - this.front; this.shown = true; this.filledRes = j.res; this.filledGen = j.gen; this.bounds = { lo: slot.scene!.lo, hi: slot.scene!.hi }; this.reset(); if (j.res === this.opt.res) this.findSize(slot, j.gen).catch(e => console.warn(e)); }
+  }
+  /** The size of the piece itself, without the slack the CAD outline has around a field. Null until the preview has settled. */
+  get size(): V3 | null { return this.ext?.gen === this.want ? this.ext.size : null; }
+  private async findSize(slot: Slot, gen: number) {
+    const d = this.dev, B = GPUBufferUsage, h = slot.h, o = d.createBuffer({ size: 24, usage: B.STORAGE | B.COPY_SRC | B.COPY_DST }), r = d.createBuffer({ size: 24, usage: B.MAP_READ | B.COPY_DST }), p = this.extP ??= d.createComputePipeline({ layout: 'auto', compute: { module: d.createShaderModule({ code: EXTENT }) } });
+    d.queue.writeBuffer(o, 0, new Int32Array([1e9, 1e9, 1e9, -1e9, -1e9, -1e9])); const en = d.createCommandEncoder(), c = en.beginComputePass(); c.setPipeline(p); c.setBindGroup(0, this.bind(p, [slot.tex!, o, this.du])); c.dispatchWorkgroups(...(slot.dim.map(v => Math.ceil(v / 4)) as V3)); c.end(); en.copyBufferToBuffer(o, 0, r, 0, 24); d.queue.submit([en.finish()]);
+    await r.mapAsync(GPUMapMode.READ); const v = [...new Int32Array(r.getMappedRange())]; o.destroy(); r.destroy(); if (v[0] < 1e9) { this.ext = { gen, size: [0, 1, 2].map(i => (v[i + 3] - v[i]) / 256 * h) as V3 }; this.onSize(); }
   }
   private time(en: GPUCommandEncoder, t: Viewer['ts'], at: number, f: (ms: number) => void) {
     if (!t) { this.dev.queue.submit([en.finish()]); return; }
     en.resolveQuerySet(t.q, at, 2, t.r, 0); en.copyBufferToBuffer(t.r, 0, t.m, 0, 16); this.dev.queue.submit([en.finish()]); t.busy = true;
     t.m.mapAsync(GPUMapMode.READ, 0, 16).then(() => { const v = new BigInt64Array(t.m.getMappedRange(0, 16)); const ms = Number(v[1] - v[0]) / 1e6; t.m.unmap(); t.busy = false; if (ms > 0 && ms < 5000) f(ms); }, () => {});
+  }
+
+  /** Keeps the fit check up to date: a quick look while things move, a careful one once they rest. */
+  private stepFit(now: number) {
+    const m = this.doc?.measure; if (!m?.on) { if (this.fitKey) { this.fitKey = ''; this.onFit(null); } return; }
+    if (this.fitting || !this.scene || this.done !== this.want || this.thumbs.length) return;
+    const k = JSON.stringify([this.done, m, this.doc.scale]), fresh = k !== this.fitKey; if (fresh) { this.fitKey = k; this.fitAt = now; this.fitFine = false; } else if (this.fitFine || now - this.fitAt < 200) return; else this.fitFine = true;
+    const ms = fresh ? 4 : 60, n = Math.max(3e4, Math.min(fresh ? 4e5 : 3e6, ms * 1e6 / this.nsFill)); this.fitting = true;
+    this.checkFit(n).then(f => { if (this.doc?.measure?.on) this.onFit(f); }, e => this.onError(String(e.message ?? e))).finally(() => { this.fitting = false; });
+  }
+  /** Compare the measuring body with the exact solid, using about n samples. */
+  async checkFit(n: number): Promise<Fit> {
+    const s = this.scene!, k = this.doc.scale, g = gaugeRows(this.doc.measure!, k), b = this.bundle(s), B = GPUBufferUsage, d = this.dev;
+    b.fit ??= d.createComputePipelineAsync({ layout: 'auto', compute: { module: d.createShaderModule({ code: FIT(s) }) } }); const p = await b.fit;
+    const [su, fu, out, rd] = this.fitB ??= [d.createBuffer({ size: U_VEC4 * 16, usage: B.UNIFORM | B.COPY_DST }), d.createBuffer({ size: 96, usage: B.UNIFORM | B.COPY_DST }), d.createBuffer({ size: 20, usage: B.STORAGE | B.COPY_SRC | B.COPY_DST }), d.createBuffer({ size: 20, usage: B.MAP_READ | B.COPY_DST })];
+    const span = g.slice(12, 15).map(v => 2 * (v + REACH / k)), step = Math.cbrt(span[0] * span[1] * span[2] / n), dim = span.map(v => Math.ceil(v / step)), u = new ArrayBuffer(96); new Float32Array(u).set([...g, step, TOUCH / k]); new Uint32Array(u).set(dim, 20);
+    d.queue.writeBuffer(su, 0, s.uniforms as Float32Array<ArrayBuffer>); d.queue.writeBuffer(fu, 0, u); d.queue.writeBuffer(out, 0, new Int32Array([1e9, 1e9, 1e9, 1e9, 0]));
+    const en = d.createCommandEncoder(), c = en.beginComputePass(); c.setPipeline(p); c.setBindGroup(0, this.bind(p, [su, fu, out])); c.dispatchWorkgroups(...(dim.map(v => Math.ceil(v / 4)) as V3)); c.end(); en.copyBufferToBuffer(out, 0, rd, 0, 20); d.queue.submit([en.finish()]);
+    await rd.mapAsync(GPUMapMode.READ); const r = [...new Int32Array(rd.getMappedRange())]; rd.unmap();
+    const mm = (v: number) => v * k / 1000, near = (v: number) => v < 1e9 && mm(v) < REACH ? Math.max(0, mm(v)) : null, hit = r[0] < 1e9 && mm(r[0]) < -TOUCH;
+    return { hit, near: near(r[0]), deep: hit ? -mm(r[0]) : 0, volume: r[4] * (step * k) ** 3 / 1000, side: near(r[1]), above: near(r[2]), below: near(r[3]) };
   }
 
   private resize() {
@@ -146,9 +177,10 @@ export class Viewer {
   }
   vp() { return this.cam.viewProj(this.W / this.H); }
   private writeView(w: number, h: number, moving: boolean, exact: boolean) {
-    const s = this.slots[this.front], o = this.opt, vp = this.vp(), v = new Float32Array(68), { lo, hi } = this.bounds, ax = o.cut - 1, sg = o.cutFlip ? -1 : 1, hal = (b: number) => { let f = 1, r = 0, i = this.n + 1; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r - .5; };
+    const s = this.slots[this.front], o = this.opt, vp = this.vp(), v = new Float32Array(VIEW_FLOATS), { lo, hi } = this.bounds, ax = o.cut - 1, sg = o.cutFlip ? -1 : 1, hal = (b: number) => { let f = 1, r = 0, i = this.n + 1; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r - .5; };
     v.set(invert4(vp), 0); v.set(vp, 16); v.set([...this.cam.eye(), this.n % 128], 32); v.set([...s.lo, s.h], 36); v.set([...s.lo.map((c, i) => c + s.h * s.dim[i]), lo[2]], 40);
-    v.set([w, h, this.n ? hal(2) : 0, this.n ? hal(3) : 0], 44); v[51] = +(o.cut > 0);
+    v.set([w, h, this.n ? hal(2) : 0, this.n ? hal(3) : 0], 44); const k = this.doc?.scale ?? 1; v.set([k, TOUCH / k, 0, +(o.cut > 0)], 48);
+    if (this.doc?.measure?.on && !this.thumbs.length) v.set(gaugeRows(this.doc.measure, k), 68);   // project pictures show the piece alone
     if (o.cut) { const at = lo[ax] + (hi[ax] - lo[ax]) * o.cutAt; v[52 + ax] = sg; v[55] = sg * at; }
     v.set([+o.tint, +moving, +o.ground, +exact], 56); v.set([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2, Math.hypot(...lo.map((c, i) => hi[i] - c)) / 2], 60); v.set([...s.dim, this.doc?.map.unit ?? 1], 64);
     this.dev.queue.writeBuffer(this.view, 0, v); const l = this.doc?.look ?? lookDefaults(); if (this.doc) this.dev.queue.writeBuffer(this.lu, 0, packLook(l, this.doc.kernel));
@@ -156,7 +188,7 @@ export class Viewer {
   }
   private frame() {
     if (!this.dev) return; this.resize(); const now = performance.now();
-    if (this.job) this.stepFill();
+    this.stepFit(now); if (this.job) this.stepFill();
     else if (this.shown && this.scene && this.done === this.want && this.filledRes !== this.opt.res && now - this.editedAt > 160) { const f = this.slots[this.front]; this.startFill(this.scene, f.bundle!, this.done, false); }
     if (this.opt.showMesh && this.mesh) { if (this.dirty) { this.drawMesh(); this.dirty = false; this.finish(); } return; }
     if (!this.shown) return;
@@ -202,7 +234,7 @@ export class Viewer {
       const up = (a: Float32Array | Uint32Array) => { const b = this.dev.createBuffer({ size: Math.max(16, a.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); this.dev.queue.writeBuffer(b, 0, a.buffer as ArrayBuffer, a.byteOffset, a.byteLength); return b; };
       this.mesh = { p: up(m.pos), i: up(m.idx), n: m.idx.length }; } this.reset();
   }
-  private finish() { if (this.thumbs.length && !this.job && this.done === this.want && (this.n >= 10 || this.opt.showMesh)) { for (const f of this.thumbs) f(this.canvas); this.thumbs = []; } }
+  private finish() { if (this.thumbs.length && !this.job && this.done === this.want && (this.n >= 10 || this.opt.showMesh)) { for (const f of this.thumbs) f(this.canvas); this.thumbs = []; if (this.doc?.measure?.on) this.reset(); } }
   /** The picture area that holds the whole piece, as [x, y, width, height] in canvas pixels. It may reach past the edges. */
   private around(aspect: number) {
     const m = this.vp(), { lo, hi } = this.bounds; let a = 1e9, b = 1e9, c = -1e9, d = -1e9;

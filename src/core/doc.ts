@@ -64,7 +64,10 @@ export interface Apply {
   gradZ: number; fadeBot: number; fadeTop: number;
   join: number;                  // mm, blend between textured and kept-solid material
 }
-export interface Doc { v: 1; name: string; parts: Part[]; kernel: Kernel; map: Mapping; apply: Apply; look: Look }
+/** A cylinder or box to hold against the piece. Sizes are mm in the exported file; the position is that of the middle of its base, in the piece's own units like any shape's. */
+export interface Measure { on: boolean; type: 'cylinder' | 'box'; w: number; d: number; h: number; pos: V3; rot: V3 }
+/** scale: how many times larger the exported file is than the lengths in here. Nothing about the shape depends on it. */
+export interface Doc { v: 1; name: string; scale: number; parts: Part[]; kernel: Kernel; map: Mapping; apply: Apply; look: Look; measure: Measure | null }
 
 let uid = 0;
 export const newId = () => 'p' + Date.now().toString(36) + (uid++).toString(36);
@@ -101,12 +104,18 @@ export const applyDefaults = (): Apply => ({
 });
 
 export { lookDefaults };
+export const SCALE_MIN = .05, SCALE_MAX = 50;
+export const cleanScale = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, +v.toPrecision(6))) : 1;
+function normaliseMeasure(m: any): Measure | null {
+  if (!m || typeof m !== 'object') return null; const size = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 40, v3 = (a: any) => [0, 1, 2].map(i => Number.isFinite(a?.[i]) ? +a[i] : 0) as V3;
+  return { on: m.on === true, type: m.type === 'box' ? 'box' : 'cylinder', w: size(m.w), d: size(m.d), h: size(m.h), pos: v3(m.pos), rot: v3(m.rot) };
+}
 /** Fill in anything a saved or hand-written document leaves out. */
 export function normalise(d: any): Doc {
   if (!d || typeof d !== 'object') throw new Error('Not a Clay document');
   return {
-    v: 1, name: typeof d.name === 'string' ? d.name : 'Untitled',
+    v: 1, name: typeof d.name === 'string' ? d.name : 'Untitled', scale: cleanScale(d.scale),
     parts: (Array.isArray(d.parts) ? d.parts : []).map((p: any) => ({ ...partDefaults(), ...p, id: p.id ?? newId() })),
-    kernel: { ...kernelDefaults(), ...d.kernel }, map: { ...mapDefaults(), ...d.map }, apply: { ...applyDefaults(), ...d.apply }, look: normaliseLook(d.look),
+    kernel: { ...kernelDefaults(), ...d.kernel }, map: { ...mapDefaults(), ...d.map }, apply: { ...applyDefaults(), ...d.apply }, look: normaliseLook(d.look), measure: normaliseMeasure(d.measure),
   };
 }

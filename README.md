@@ -19,6 +19,7 @@ Needs a current Chrome, Edge or Safari. Lengths are millimetres, Z is up.
 | Live preview: sampled volume, then each pixel lands on the exact surface | `src/gpu/` |
 | Materials, lights and how they are packed for the shader | `src/core/look.ts` |
 | Surroundings, drawn into a cubemap and blurred for rough surfaces | `src/gpu/env.ts` |
+| Measuring body, and where it goes | `src/core/measure.ts` |
 | Move and turn handles, picking | `src/ui/gizmo.ts` |
 | Saved projects (IndexedDB) and the backup file | `src/core/store.ts`, `src/ui/library.ts` |
 | Export: manifold dual contouring, every vertex solved on the exact surface | `src/mesh/` |
@@ -37,6 +38,13 @@ The field's y axis points along the object's Z. "Original block" reproduces the 
 - Click a shape to get its handles; click again to reach the one behind it. Arrows and squares move, rings turn about the shape's middle. Shift snaps to 5 mm and 15°. Esc hides them, Delete removes the shape.
 - "Twin" keeps a mirror image of a shape that follows its changes; "Flip" sends the shape itself across. Both use the middle of the largest other shape as the mirror plane, and "Mirror at" moves it. The field itself is not mirrored; that is under Symmetry.
 - Save (⌘S) keeps the piece in this browser. "Export all" in Projects writes one JSON with every project, picture and kept version. Importing never replaces what is already saved.
+
+## Scale and measuring
+
+- "Scale" under Export makes the file larger or smaller and touches nothing else: not the shape, the field or the mesh, so a built mesh stays valid. Type a "Final size" to scale the piece to it. The size at the bottom of the view and the floor grid (10 and 50 mm squares) are those of the exported file.
+- "Measure" (M) holds a cylinder or box of real size against the piece. Its sizes are millimetres in the exported file, so changing the scale changes how it fits. Its position is in the same units as the shapes'.
+- The fit check samples the exact solid around the body and steps onto the surface, so distances are good to about 0.1 mm; the overlap volume is an estimate. It judges the place where the body stands, not whether it can get there past a narrow neck.
+- Both are saved with the project. The body is left out of project pictures and of the file.
 
 ## Materials and light
 

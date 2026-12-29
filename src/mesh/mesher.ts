@@ -323,12 +323,13 @@ export function analyse(pos: Float32Array, idx: Uint32Array) {
   return { volume: volume / 1000, area: area / 100, openEdges, badEdges, bad, size: hi.map((v, i) => v - lo[i]) as V3 };
 }
 
-export function toSTL(pos: Float32Array, idx: Uint32Array, name: string): Uint8Array<ArrayBuffer> {
+/** The mesh as a binary STL, every length times `scale`. */
+export function toSTL(pos: Float32Array, idx: Uint32Array, name: string, scale = 1): Uint8Array<ArrayBuffer> {
   const n = idx.length / 3, out = new Uint8Array(84 + 50 * n), dv = new DataView(out.buffer);
   out.set(new TextEncoder().encode(`Fractonica Clay (mm) ${name}`.replace(/^solid/i, '')).slice(0, 80)); dv.setUint32(80, n, true);
   const f = new Float32Array(12), fb = new Uint8Array(f.buffer);
   for (let i = 0, o = 84; i < idx.length; i += 3, o += 50) {
-    for (let s = 0; s < 3; s++) { const a = idx[i + s] * 3; f[3 + s * 3] = pos[a]; f[4 + s * 3] = pos[a + 1]; f[5 + s * 3] = pos[a + 2]; }
+    for (let s = 0; s < 3; s++) { const a = idx[i + s] * 3; f[3 + s * 3] = pos[a] * scale; f[4 + s * 3] = pos[a + 1] * scale; f[5 + s * 3] = pos[a + 2] * scale; }
     const ux = f[6] - f[3], uy = f[7] - f[4], uz = f[8] - f[5], vx = f[9] - f[3], vy = f[10] - f[4], vz = f[11] - f[5];
     const X = uy * vz - uz * vy, Y = uz * vx - ux * vz, Z = ux * vy - uy * vx, l = Math.hypot(X, Y, Z) || 1; f[0] = X / l; f[1] = Y / l; f[2] = Z / l;
     out.set(fb, o);
