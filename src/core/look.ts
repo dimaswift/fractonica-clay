@@ -1,7 +1,7 @@
 /** How a piece is shown: its layered material and its surroundings. Nothing here changes the geometry or the exported file. */
-import type { Kernel, V3 } from './doc.ts';
+import type { V3 } from './doc.ts';
 
-/** What a layer follows, all sampled from the kinetic field and its gradient at the surface point. Each runs 0..1. */
+/** What a layer follows, all sampled from the field and its gradient at the surface point. Each runs 0..1. */
 export type Drive = 'value' | 'slope' | 'facing' | 'updown' | 'ridge';
 export type Env = 'studio' | 'daylight' | 'sunset' | 'neon' | 'gallery';
 export interface Layer { color: string; rough: number; metal: number }
@@ -59,13 +59,11 @@ export function normaliseLook(x: any): Look {
 
 export const linear = (h: string): V3 => [1, 3, 5].map(i => { const c = parseInt(h.slice(i, i + 2), 16) / 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; }) as V3;
 export const LOOK_VEC4 = 12;
-/** The look as the shader's uniform block; see struct notes in shaders.ts. */
-export function packLook(l: Look, k: Kernel): Float32Array<ArrayBuffer> {
+/** The look as the shader's uniform block; see struct notes in shaders.ts. Steepness is measured against `typical`, the field's usual slope per unit (steepness() in fields.ts). */
+export function packLook(l: Look, typical: number): Float32Array<ArrayBuffer> {
   const m = l.mat, e = ENVS.find(q => q.id === l.env) ?? ENVS[0], o = new Float32Array(LOOK_VEC4 * 4), a = l.turn * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), D = (d: Drive) => DRIVES.findIndex(q => q[0] === d), n = Math.hypot(...e.key), key = e.key.map(v => v / n);
-  // steepness grows with the wave rate and the kernel scale, so it is measured against them: 3.5 is typical of ORIGINAL
-  const s0 = Math.max(.05, 3.5 * k.rate / 15 * k.scale / .0433);
   o.set([...linear(m.base.color), Math.max(.03, m.base.rough), ...linear(m.top.color), Math.max(.03, m.top.rough), m.base.metal, m.top.metal, D(m.by), m.at, Math.max(.004, m.soft), Math.max(0, m.bands), Math.max(.002, m.reach), m.grain,
     ...linear(m.glazeColor), m.glaze, m.glazeDepth, Math.max(.02, m.glazeRough), D(m.glazeBy), m.pool, m.film, m.filmNm, m.filmVary, +l.backdrop,
-    c * key[0] - s * key[1], s * key[0] + c * key[1], key[2], e.size, ...e.col.map(v => v * l.bright), c, ...e.sky[0].map(v => v * l.bright), s, ...e.sky[1].map(v => v * l.bright), l.bright, 1 / s0, 0, 0, 0]);
+    c * key[0] - s * key[1], s * key[0] + c * key[1], key[2], e.size, ...e.col.map(v => v * l.bright), c, ...e.sky[0].map(v => v * l.bright), s, ...e.sky[1].map(v => v * l.bright), l.bright, 1 / typical, 0, 0, 0]);
   return o;
 }

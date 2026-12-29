@@ -1,8 +1,13 @@
-import { type Doc, type Part, partDefaults, kernelDefaults, mapDefaults, applyDefaults, lookDefaults, type Kernel, type Mapping, type Apply } from './doc.ts';
+import { type Doc, type Part, partDefaults, kernelDefaults, mapDefaults, applyDefaults, lookDefaults, fieldDefaults, type Kernel, type Mapping, type Apply } from './doc.ts';
+import type { Fields } from './fields.ts';
 
 export const part = (o: Partial<Part>): Part => ({ ...partDefaults(), ...o });
 const doc = (name: string, parts: Partial<Part>[], apply: Partial<Apply> = {}, map: Partial<Mapping> = {}, kernel: Partial<Kernel> = {}): Doc =>
-  ({ v: 1, name, scale: 1, measure: null, parts: parts.map(part), kernel: { ...kernelDefaults(), ...kernel }, map: { ...mapDefaults(), ...map }, apply: { ...applyDefaults(), ...apply }, look: lookDefaults() });
+  ({ v: 1, name, scale: 1, measure: null, parts: parts.map(part), field: 'kinetic', fields: fieldDefaults(), kernel: { ...kernelDefaults(), ...kernel }, map: { ...mapDefaults(), ...map }, apply: { ...applyDefaults(), ...apply }, look: lookDefaults() });
+
+/** The same piece shaped by another field. */
+const using = <K extends keyof Fields>(field: K, o: Partial<Fields[K]>, d: Doc): Doc => { d.field = field; Object.assign(d.fields[field], o); return d; };
+const plain: Partial<Mapping> = { mx: false, smooth: .1 };   // the new fields bring their own symmetry
 
 export const PRESETS: { name: string; make: () => Doc }[] = [
   { name: 'Vase', make: () => doc('Vase', [
@@ -28,9 +33,22 @@ export const PRESETS: { name: string; make: () => Doc }[] = [
   { name: 'Original block', make: () => doc('Original block', [
     { name: 'Block', section: 'rect', w: 60, d: 60, h: 97.082, corner: 2.448, filTop: 2.448, filBot: 2.448 }],
   { auto: false, level: 12.99704, blend: 1 }, { unit: 10, origin: [0, 0, 48.541] }) },
+  { name: 'Wave lamp', make: () => using('standing', { solid: 'dodeca', spacing: 1.5, freq: .8, fall: .6 }, doc('Wave lamp', [
+    { name: 'Shade', w: 96, h: 130, side: 'curve', curve: [[0, -8], [.45, 9], [1, -14]], filTop: 1.2, filBot: 1.2, hollow: true, wall: 4.5, open: 'both', innerField: true, keepRim: 4, keepFloor: 4, easeBot: 16, easeTop: 16 }],
+  { q: .42, blend: .3 }, { ...plain, unit: 20, origin: [0, 0, 65] })) },
+  { name: 'Quasicrystal bowl', make: () => using('crystal', { axes: 'fold', fold: 9, rise: .8, freq: 1 }, doc('Quasicrystal bowl', [
+    { name: 'Bowl', w: 84, h: 62, side: 'curve', curve: [[0, -6], [.4, 17], [1, 30]], filTop: 1.8, filBot: 3, hollow: true, wall: 7, floor: 6, inFil: 14, liner: 2.4, keepFloor: 2, keepRim: 1.5, easeBot: 14, easeTop: 12 }],
+  { q: .5, blend: .35 }, { ...plain, unit: 24 })) },
+  { name: 'Coral vase', make: () => using('coral', { freq: .8, grain: -.7, spread: .25 }, doc('Coral vase', [
+    { name: 'Vase', w: 58, h: 150, side: 'curve', curve: [[0, 0], [.4, 16], [.8, -6], [1, 6]], filTop: 1.6, filBot: 3, hollow: true, wall: 7, floor: 6, inFil: 8, liner: 2.4, keepFloor: 2, keepRim: 1, easeBot: 24, easeTop: 20 }],
+  { q: .5, blend: .35 }, { ...plain, unit: 20, origin: [0, 0, 70] })) },
+  { name: 'Petal pot', make: () => using('harmonics', { l: 8, m: 8, freq: .35, spin: 1, mix: .35, l2: 9, m2: 0 }, doc('Petal pot', [
+    { name: 'Pot', w: 88, h: 84, side: 'curve', curve: [[0, -8], [.45, 9], [1, 2]], filTop: 2.4, filBot: 4, hollow: true, wall: 6, floor: 6, inFil: 10, liner: 2.6 }],
+  { mode: 'relief', amp: 3, contrast: 1.1, q: .5, fadeBot: 10, fadeTop: 14 }, { ...plain, unit: 24, origin: [0, 0, 40] })) },
 ];
-
 /** Starting points for the Add menu. */
+
+
 export const SHAPES: { name: string; part: Partial<Part> }[] = [
   { name: 'Box', part: { section: 'rect', w: 60, d: 40, h: 30, corner: 4 } },
   { name: 'Cylinder', part: { section: 'circle', w: 40, h: 40 } },

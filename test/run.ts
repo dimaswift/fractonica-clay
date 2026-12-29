@@ -8,10 +8,10 @@ import { middle } from '../src/core/cad.ts';
 import { part } from '../src/core/presets.ts';
 import { spawn } from 'node:child_process';
 import { makeKinetic, originalSolid, REFERENCE } from '../src/core/cpu.ts';
-// no argument: run every group at once, each in its own process. One group: cpu | kernel | look | measure | fuzz<seed> | <preset name>
+// no argument: run every group at once, each in its own process. One group: cpu | kernel | fields | fields-mesh | look | measure | fuzz<seed> | <preset name>
 const group = process.argv[2];
 if (!group) {
-  const codes = await Promise.all(['cpu', 'kernel', 'look', 'measure', 'fuzz1', 'fuzz2', 'fuzz3', ...PRESETS.map(p => p.name)].map(g => new Promise<number>(done => {
+  const codes = await Promise.all(['cpu', 'kernel', 'fields', 'fields-mesh', 'look', 'measure', 'fuzz1', 'fuzz2', 'fuzz3', ...PRESETS.map(p => p.name)].map(g => new Promise<number>(done => {
     const c = spawn(process.execPath, [import.meta.filename, g]); let o = ''; c.stdout.on('data', d => o += d); c.stderr.on('data', d => o += d);
     c.on('close', code => { console.log(`[${g}]\n${o.trimEnd()}`); done(code ?? 1); });
   })));
@@ -54,6 +54,7 @@ if (group === 'cpu') {
   check('27.07% of the box is solid', Math.abs(inside / n ** 3 - .2707) < 1e-4, `${(inside / n ** 3 * 100).toFixed(2)}%, field ${lo.toFixed(3)}..${hi.toFixed(3)}`);
 }
 else if (group === 'look') await (await import('./look-tests.ts')).lookTests(check);
+else if (group.startsWith('fields')) await (await import('./fields-tests.ts')).fieldsTests(check, group === 'fields-mesh');
 else if (group === 'measure') await (await import('./measure-tests.ts')).measureTests(check);
 else { const g = await import('./gpu-tests.ts'); if (group === 'kernel') await g.kernelTests(check); else if (group.startsWith('fuzz')) await g.fuzzTests(check, +group.slice(4)); else await g.meshTests(check, group); }
 console.log(fails ? `\n${fails} failed` : '\nall passed'); process.exit(fails ? 1 : 0);

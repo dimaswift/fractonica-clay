@@ -1,4 +1,5 @@
 /** The document: everything that defines a piece. Plain JSON, lengths in mm, angles in degrees unless noted. */
+import { type FieldType, type Fields, fieldDefaults, isField, normaliseFields } from './fields.ts';
 import { type Look, lookDefaults, normaliseLook } from './look.ts';
 export type V3 = [number, number, number];
 export type Section = 'circle' | 'rect' | 'polygon' | 'lobed';
@@ -28,7 +29,7 @@ export interface Part {
   tube: number; tubeW: number; tubeR: number;
 }
 
-export type Arrangement = 'tetra' | 'cube' | 'octa' | 'icosa' | 'ring' | 'line' | 'cell5' | 'cell16' | 'tesseract' | 'random' | 'custom';
+export type Arrangement = 'tetra' | 'cube' | 'octa' | 'icosa' | 'dodeca' | 'ring' | 'line' | 'cell5' | 'cell16' | 'tesseract' | 'random' | 'custom';
 export type Profile = 'wave' | 'triangle' | 'square' | 'pulse' | 'exp' | 'gauss' | 'inverse' | 'linear';
 export type Observable = 'kinetic' | 'kineticM' | 'potential' | 'accel' | 'angular' | 'escape' | 'trap';
 
@@ -51,6 +52,7 @@ export interface Mapping {
   mx: boolean; my: boolean; mz: boolean; smooth: number;
   polar: number; polarSmooth: number;
   twist: number;                 // degrees per field unit of height
+  warp: number; warpRate: number; // field units the field is bent by, and bends per field unit
 }
 export type Mode = 'carve' | 'sheet' | 'relief' | 'off';
 export interface Apply {
@@ -66,8 +68,9 @@ export interface Apply {
 }
 /** A cylinder or box to hold against the piece. Sizes are mm in the exported file; the position is that of the middle of its base, in the piece's own units like any shape's. */
 export interface Measure { on: boolean; type: 'cylinder' | 'box'; w: number; d: number; h: number; pos: V3; rot: V3 }
-/** scale: how many times larger the exported file is than the lengths in here. Nothing about the shape depends on it. */
-export interface Doc { v: 1; name: string; scale: number; parts: Part[]; kernel: Kernel; map: Mapping; apply: Apply; look: Look; measure: Measure | null }
+/** field: which field shapes the piece. The kinetic field's numbers are in `kernel`, those of the others in `fields`; all are kept, so switching loses nothing.
+ *  scale: how many times larger the exported file is than the lengths in here. Nothing about the shape depends on it. */
+export interface Doc { v: 1; name: string; scale: number; parts: Part[]; field: FieldType; kernel: Kernel; fields: Fields; map: Mapping; apply: Apply; look: Look; measure: Measure | null }
 
 let uid = 0;
 export const newId = () => 'p' + Date.now().toString(36) + (uid++).toString(36);
@@ -95,7 +98,7 @@ export const kernelDefaults = (): Kernel => ({
 });
 export const mapDefaults = (): Mapping => ({
   unit: 20, origin: [0, 0, 0], shift: [0, 0, 0], rot: [0, 0, 0], stretch: [1, 1, 1],
-  mx: true, my: false, mz: false, smooth: 0.10413981958762887, polar: 0, polarSmooth: 0.05, twist: 0,
+  mx: true, my: false, mz: false, smooth: 0.10413981958762887, polar: 0, polarSmooth: 0.05, twist: 0, warp: 0, warpRate: .35,
 });
 export const applyDefaults = (): Apply => ({
   mode: 'carve', invert: false, auto: true, q: 0.6, level: 12.99704, range: 0.5, blend: 0.6, depth: 0,
@@ -103,7 +106,7 @@ export const applyDefaults = (): Apply => ({
   gradZ: 0, fadeBot: 0, fadeTop: 0, join: 1,
 });
 
-export { lookDefaults };
+export { lookDefaults, fieldDefaults };
 export const SCALE_MIN = .05, SCALE_MAX = 50;
 export const cleanScale = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, +v.toPrecision(6))) : 1;
 function normaliseMeasure(m: any): Measure | null {
@@ -116,6 +119,6 @@ export function normalise(d: any): Doc {
   return {
     v: 1, name: typeof d.name === 'string' ? d.name : 'Untitled', scale: cleanScale(d.scale),
     parts: (Array.isArray(d.parts) ? d.parts : []).map((p: any) => ({ ...partDefaults(), ...p, id: p.id ?? newId() })),
-    kernel: { ...kernelDefaults(), ...d.kernel }, map: { ...mapDefaults(), ...d.map }, apply: { ...applyDefaults(), ...d.apply }, look: normaliseLook(d.look), measure: normaliseMeasure(d.measure),
+    field: isField(d.field) ? d.field : 'kinetic', kernel: { ...kernelDefaults(), ...d.kernel }, fields: normaliseFields(d.fields), map: { ...mapDefaults(), ...d.map }, apply: { ...applyDefaults(), ...d.apply }, look: normaliseLook(d.look), measure: normaliseMeasure(d.measure),
   };
 }

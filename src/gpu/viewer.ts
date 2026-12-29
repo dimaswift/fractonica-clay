@@ -7,6 +7,7 @@ import type { Doc, V3 } from '../core/doc.ts';
 import { compile, U_VEC4, type Scene } from '../core/scene.ts';
 import { EXTENT, FILL, FIT, STATS, OCC, RAY, BLIT, MESH, BRICK, VIEW_FLOATS } from './shaders.ts';
 import { bakeEnv } from './env.ts';
+import { steepness } from '../core/fields.ts';
 import { LOOK_VEC4, packLook, lookDefaults, type Env } from '../core/look.ts';
 import { gaugeRows, REACH, TOUCH, type Fit } from '../core/measure.ts';
 import { Camera, invert4 } from './camera.ts';
@@ -79,6 +80,8 @@ export class Viewer {
   setDoc(doc: Doc, live = true) { this.doc = doc; this.want++; if (live) this.editedAt = performance.now(); this.pump(); }
   touch() { this.movedAt = performance.now(); this.reset(); }
   reset() { this.n = 0; this.tile = 0; this.haveAcc = false; this.dirty = true; }
+  /** The level and range in the document belong to the field in it. Not so for a moment after a change, longest when a new shader has to compile. */
+  get levelled() { return this.done === this.want; }
   get busy() { return this.done !== this.want || !!this.job || (this.shown && this.filledRes < this.opt.res); }
 
   private async pump() {
@@ -183,7 +186,7 @@ export class Viewer {
     if (this.doc?.measure?.on && !this.thumbs.length) v.set(gaugeRows(this.doc.measure, k), 68);   // project pictures show the piece alone
     if (o.cut) { const at = lo[ax] + (hi[ax] - lo[ax]) * o.cutAt; v[52 + ax] = sg; v[55] = sg * at; }
     v.set([+o.tint, +moving, +o.ground, +exact], 56); v.set([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2, Math.hypot(...lo.map((c, i) => hi[i] - c)) / 2], 60); v.set([...s.dim, this.doc?.map.unit ?? 1], 64);
-    this.dev.queue.writeBuffer(this.view, 0, v); const l = this.doc?.look ?? lookDefaults(); if (this.doc) this.dev.queue.writeBuffer(this.lu, 0, packLook(l, this.doc.kernel));
+    this.dev.queue.writeBuffer(this.view, 0, v); const l = this.doc?.look ?? lookDefaults(); if (this.doc) this.dev.queue.writeBuffer(this.lu, 0, packLook(l, steepness(this.doc)));
     if (this.cube?.env !== l.env) { this.cube?.t.destroy(); const t = bakeEnv(this.dev, l.env); this.cube = { env: l.env, t, v: t.createView({ dimension: 'cube' }) }; }
   }
   private frame() {

@@ -1,5 +1,6 @@
 /** Double-precision mirror of the kernel (kinetic-field.md sections 2-6). The reference the GPU is tested against. */
-import type { Kernel, Profile } from './doc.ts';
+import type { Doc, Kernel, Profile } from './doc.ts';
+import { boxMode, coralWaves, crystalWaves, emitters, harmonic, nominal, SURFACE_RMS, undamped, type Fields, type Measured, type Source, type Surface } from './fields.ts';
 import { buildLattice, buildR, type V4 } from './lattice.ts';
 
 export const smin = (a: number, b: number, k: number) => { if (k <= 0) return Math.min(a, b); const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.min(a, b) - h * h * k * .25; };
@@ -71,6 +72,31 @@ export function makeKinetic(k: Kernel) {
     return Math.min(60000, Math.max(-60000, val));
   };
 }
+
+// ---------------------------------------------------------------- the other fields, each written out from its definition rather than from its shader
+function gather(e: Source[], at: (s: Source) => [phase: number, strength: number], kind: Profile, m: Measured, amp: number) {
+  let c = 0, s = 0; for (const q of e) { const [u, g] = at(q); c += g * profile(kind, u); if (m !== 'wave') s += g * profile(kind, u - .5); }
+  const n = Math.sqrt(e.reduce((a, q) => a + q.amp ** 2, 0)) || 1; return amp * (m === 'wave' ? c / n : m === 'intensity' ? (c * c + s * s) / n ** 2 : Math.sqrt(c * c + s * s + 1e-4) / n);
+}
+const surface = (k: Surface, [x, y, z]: number[]) => { const { sin: s, cos: c } = Math; return { gyroid: () => s(x) * c(y) + s(y) * c(z) + s(z) * c(x), primitive: () => c(x) + c(y) + c(z), diamond: () => c(x) * c(y) * c(z) - s(x) * s(y) * s(z), iwp: () => 2 * (c(x) * c(y) + c(y) * c(z) + c(z) * c(x)) - c(2 * x) - c(2 * y) - c(2 * z), neovius: () => 3 * (c(x) + c(y) + c(z)) + 4 * c(x) * c(y) * c(z),
+  koch: () => c(2 * x) * s(y) * c(z) + c(x) * c(2 * y) * s(z) + s(x) * c(y) * c(2 * z), lidinoid: () => .5 * (s(2 * x) * c(y) * s(z) + s(2 * y) * c(z) * s(x) + s(2 * z) * c(x) * s(y)) - .5 * (c(2 * x) * c(2 * y) + c(2 * y) * c(2 * z) + c(2 * z) * c(2 * x)) + .15 }[k]() / SURFACE_RMS[k]; };
+/** A harmonic of a direction n, which may be shorter than 1: its associated Legendre polynomial in plain, unscaled form times (x + iy)^m, scaled at the end. */
+function sphere(l0: number, m0: number, [x, y, z]: number[]): [number, number] {
+  const { l, m } = harmonic(l0, m0), fact = (n: number) => { let f = 1; for (let i = 2; i <= n; i++) f *= i; return f; };
+  let a = 1; for (let i = 1; i <= m; i++) a *= 2 * i - 1; let b = 0; for (let j = m + 1; j <= l; j++) [a, b] = [((2 * j - 1) * z * a - (j + m - 1) * b) / (j - m), a];
+  const k = a * Math.sqrt((m ? 2 : 1) * (2 * l + 1) * fact(l - m) / fact(l + m)), r = Math.hypot(x, y) ** m, t = m * Math.atan2(y, x); return [k * r * Math.cos(t), k * r * Math.sin(t)];
+}
+const MIRROR: { [K in keyof Fields]: (f: Fields[K]) => (p: number[]) => number } = {
+  standing: s => { const e = emitters(s), L = nominal(e, s), L0 = undamped(e), w = ['cell5', 'cell16', 'tesseract', 'custom'].includes(s.solid) ? s.w : 0; return p => gather(e, q => { const r = Math.hypot(p[0] - q.at[0], p[1] - q.at[1], p[2] - q.at[2], w - q.at[3], s.soften); return [2 * s.freq * r + q.phase, q.amp * (L / r) ** s.fall * Math.exp(s.damp * (L0 - r))]; }, s.profile, s.measure, s.amp); },
+  crystal: c => { const e = crystalWaves(c); return p => gather(e, q => [2 * q.at.reduce((a, k, i) => a + k * p[i], 0) + q.phase, q.amp], 'wave', c.measure, c.amp); },
+  coral: c => { const e = coralWaves(c); return p => gather(e, q => [2 * q.at.reduce((a, k, i) => a + k * p[i], 0) + q.phase, q.amp], 'wave', c.measure, c.amp); },
+  minimal: m => p => { const q = p.map(c => 2 * Math.PI * m.freq * c); return m.amp * Math.SQRT1_2 * ((1 - m.mix) * surface(m.a, q) + m.mix * surface(m.b, q)); },
+  harmonics: h => p => { const r = Math.hypot(...p, h.soften), n = p.map(c => c / r), u = 2 * Math.PI * h.freq * r + h.phase * Math.PI / 180, a = sphere(h.l, h.m, n), b = sphere(h.l2, h.m2, n), v = u - Math.PI / 2; return h.amp * (a[0] * Math.cos(u) + h.spin * a[1] * Math.sin(u) + h.mix * (b[0] * Math.cos(v) + h.spin * b[1] * Math.sin(v))) / Math.sqrt(1 + h.mix ** 2); },
+  chladni: c => { const { n, rms, pair } = boxMode(c), f = pair ? c.phase * Math.PI / 180 : 0, T = (a: number, b: number, d: number, p: number[]) => [a, b, d].reduce((x, k, i) => x * Math.cos(Math.PI * c.freq * k * p[i]), 1), [a, b, d] = n; return p => c.amp * Math.SQRT1_2 / rms * (Math.cos(f) * (T(a, b, d, p) + T(b, d, a, p) + T(d, a, b, p)) + Math.sin(f) * (T(a, d, b, p) + T(b, a, d, p) + T(d, b, a, p))); },
+  julia: j => p => { let z = [p[2] * j.zoom, p[0] * j.zoom, p[1] * j.zoom, j.w], L = 0, o = 0, out = false; for (let i = 0; i < j.steps; i++) { if (!out) { z = [z[0] ** 2 - z[1] ** 2 - z[2] ** 2 - z[3] ** 2 + j.ca, 2 * z[0] * z[1] + j.cb, 2 * z[0] * z[2] + j.cc, 2 * z[0] * z[3] + j.cd]; const m = z.reduce((a, c) => a + c * c, 0); L = Math.log(1 + m); out = m > 1e60; } else L *= 2; o += L / 2 ** (i + 1) * Math.min(1, j.steps - i); } return j.amp * (j.rings > 0 ? Math.cos(2 * Math.PI * j.rings * o) : o); },
+};
+/** The field in use, in its own coordinates (what the shader calls raw, or kinetic). */
+export const makeField = (d: Pick<Doc, 'field' | 'kernel' | 'fields'>): (p: number[]) => number => d.field === 'kinetic' ? makeKinetic(d.kernel) : (MIRROR[d.field] as (f: unknown) => (p: number[]) => number)(d.fields[d.field]);
 
 /** Section 6 for ORIGINAL's box, field units. */
 export function originalSolid(kin: (p: number[]) => number, p: number[]) {

@@ -6,6 +6,7 @@ import { RAY, VIEW_FLOATS } from '../src/gpu/shaders.ts';
 import { bakeEnv, ENV_LEVELS, ENV_WGSL } from '../src/gpu/env.ts';
 import { DRIVES, ENVS, lookDefaults, MATERIALS, normaliseLook, packLook } from '../src/core/look.ts';
 import { Viewer } from '../src/gpu/viewer.ts';
+import { steepness } from '../src/core/fields.ts';
 import { docKey } from '../src/core/store.ts';
 import { normalise, type Doc } from '../src/core/doc.ts';
 
@@ -38,15 +39,15 @@ export async function lookTests(check: Check) {
     const want = pts.map((_, i) => { const g = [0, 1, 2].map(a => T.reduce((z, t, j) => z + t[a] * q[j][i], 0) / 4 / .05 / rg[0] / s0), l = Math.hypot(...g), lap = 2 * (q.reduce((z, v) => z + v[i], 0) / 4 - c[i]) / .0025 / rg[0] / s0 / s0; return { value: .5 + .5 * Math.tanh((c[i] - lv[0]) / rg[0]), slope: l / (1 + l), ridge: .5 - .5 * Math.tanh(.6 * lap), facing: .5 + .5 * g.reduce((z, v, a) => z + v * nor[i][a], 0) / l, updown: .5 + .5 * g[2] / l }; });
     const u = dev.createBuffer({ size: U_VEC4 * 16, usage: 0x48 }), vw = dev.createBuffer({ size: VIEW_FLOATS * 4, usage: 0x48 }), lk = dev.createBuffer({ size: 192, usage: 0x48 }); dev.queue.writeBuffer(u, 0, s.uniforms as any); const va = new Float32Array(VIEW_FLOATS); va[67] = unit; dev.queue.writeBuffer(vw, 0, va); const bad: string[] = []; let worst = 0;
     for (const [d] of DRIVES) {
-      const l = lookDefaults(); Object.assign(l.mat, { by: d, at: .5, soft: .5, bands: 0, reach: .05, base: { color: '#000000', rough: 0, metal: 0 }, top: { color: '#ffffff', rough: 1, metal: 1 } }); const P = packLook(l, k); dev.queue.writeBuffer(lk, 0, P); // metal then equals the layer mask, smoothstep(0, 1, measure)
+      const l = lookDefaults(); Object.assign(l.mat, { by: d, at: .5, soft: .5, bands: 0, reach: .05, base: { color: '#000000', rough: 0, metal: 0 }, top: { color: '#ffffff', rough: 1, metal: 1 } }); const P = packLook(l, steepness(doc)); dev.queue.writeBuffer(lk, 0, P); // metal then equals the layer mask, smoothstep(0, 1, measure)
       const N = nor.map(n => n.map(v => v.toFixed(6)).join(',')), got = await run(dev, RAY(s) + `\nconst NN = array<vec3f, 300>(${N.map(n => `vec3f(${n})`).join(',')});` + IO('var nn = NN; pout[id.x] = vec4f(material(p, nn[id.x]).metal);'), pts, [[0, { buffer: u }], [1, { buffer: vw }], [5, { buffer: lk }]]);
       const er = got.map((g, i) => { const w = want[i][d], x = Math.max(0, Math.min(1, w)); return Math.abs(g[0] - x * x * (3 - 2 * x)); }).sort((a, b) => a - b)[285], spread = Math.max(...want.map(w => w[d])) - Math.min(...want.map(w => w[d])); worst = Math.max(worst, er); if (er > .01 || spread < .3) bad.push(`${d} ${er.toFixed(3)} over ${spread.toFixed(2)}`);
     }
     check('layers follow the field and its gradient', !bad.length, bad.join(', ') || `5 measures, off by ${worst.toExponential(1)}`);
   }
   { // looks survive files, and nonsense in one cannot reach the shader or the page
-    const a = PRESETS[0].make(), b = structuredClone(a) as any; delete b.look; const same = docKey(a) === docKey(b); let round = true; for (const m of MATERIALS) for (const e of ENVS) { const l = { mat: m, env: e.id, turn: 30, bright: 1.5, backdrop: true }; round &&= JSON.stringify(normaliseLook(JSON.parse(JSON.stringify(l)))) === JSON.stringify(normaliseLook(l)) && packLook(l, a.kernel).every(Number.isFinite); }
-    const evil = normaliseLook({ env: 'x', turn: 'a', bright: null, mat: { name: 5, base: { color: 'red;background:url(//e)', rough: NaN }, by: 'constructor', glazeColor: 3 } }); check('looks read back, older files get the default', same && round && evil.env === 'studio' && evil.mat.by === 'ridge' && /^#[0-9a-f]{6}$/i.test(evil.mat.base.color) && packLook(evil, a.kernel).every(Number.isFinite));
+    const a = PRESETS[0].make(), b = structuredClone(a) as any; delete b.look; const same = docKey(a) === docKey(b); let round = true; for (const m of MATERIALS) for (const e of ENVS) { const l = { mat: m, env: e.id, turn: 30, bright: 1.5, backdrop: true }; round &&= JSON.stringify(normaliseLook(JSON.parse(JSON.stringify(l)))) === JSON.stringify(normaliseLook(l)) && packLook(l, steepness(a)).every(Number.isFinite); }
+    const evil = normaliseLook({ env: 'x', turn: 'a', bright: null, mat: { name: 5, base: { color: 'red;background:url(//e)', rough: NaN }, by: 'constructor', glazeColor: 3 } }); check('looks read back, older files get the default', same && round && evil.env === 'studio' && evil.mat.by === 'ridge' && /^#[0-9a-f]{6}$/i.test(evil.mat.base.color) && packLook(evil, steepness(a)).every(Number.isFinite));
   }
   await views(check);
 }

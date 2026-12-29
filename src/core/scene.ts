@@ -5,11 +5,14 @@
  */
 import type { Doc, Part, V3, Kernel, Apply } from './doc.ts';
 import { buildLattice, buildR } from './lattice.ts';
+import { def, HELPERS } from './fields.ts';
 import { cadBounds, rotRows, spline, twins } from './cad.ts';
 
-export const U_VEC4 = 1024;
+export const U_VEC4 = 1024, BULK = U_VEC4 - 320;
 class Pack {
-  data: number[] = [];
+  data: number[] = []; tail: number[] = [];
+  /** A list whose length may change with a slider. It sits at a fixed place at the end, so the text and the pipelines stay the same. */
+  bulk(rows: number[][]) { if (this.tail.length) throw new Error('One list per field'); this.tail = rows.flatMap(r => [0, 1, 2, 3].map(t => Number.isFinite(r[t]) ? r[t] : 0)); return `${BULK}u`; }
   private ref(i: number) { return `U[${i >> 2}].${'xyzw'[i & 3]}`; }
   f(v: number) { this.data.push(Number.isFinite(v) ? v : 0); return this.ref(this.data.length - 1); }
   align() { while (this.data.length & 3) this.data.push(0); return this.data.length >> 2; }
@@ -232,15 +235,16 @@ function fieldCode(doc: Doc, pk: Pack): string {
   if (m.mx || m.my || m.mz) { const s = pk.f(m.smooth); for (const [on, c] of [[m.mx, 'x'], [m.my, 'y'], [m.mz, 'z']] as const) if (on) L.push(`  p.${c} = sabsK(p.${c}, ${s});`); }
   if (m.rot.some(v => v)) L.push(`  p = ${pk.m3(rotRows(m.rot))('p')};`);
   L.push(`  p = p * ${pk.v3(m.stretch)} + ${pk.v3(m.shift)};`);
-  L.push(`  return kinetic(vec3f(p.x, p.z, -p.y));`, '}');       // the kernel's y axis points up
+  if (m.warp > 0) L.push(`  { let a = ${pk.f(m.warp)}; let q = ${pk.f(2 * Math.PI * m.warpRate)} * p; p += a * (sin(q.yzx + vec3f(0.0, 2.1, 4.2)) + 0.5 * sin(1.9 * q.zxy + vec3f(1.3, 3.7, 5.9))); }`);
+  L.push(doc.field === 'kinetic' ? `  return kinetic(vec3f(p.x, p.z, -p.y));` : '  return raw(p);', '}');       // the kernel's y axis points up
   return L.join('\n');
 }
 
-export interface Scene { wgsl: string; uniforms: Float32Array; lo: V3; hi: V3; empty: boolean; bodies: number }
+export interface Scene { wgsl: string; uniforms: Float32Array; lo: V3; hi: V3; empty: boolean }
 
 export function compile(doc: Doc): Scene {
   const pk = new Pack(), a = doc.apply, b = cadBounds(doc);
-  const cad = cadCode(doc, pk), kern = kernelCode(doc.kernel, pk), fld = fieldCode(doc, pk);
+  const cad = cadCode(doc, pk), kern = doc.field === 'kinetic' ? kernelCode(doc.kernel, pk) : `${HELPERS[doc.field] ?? ''}\nfn raw(p: vec3f) -> f32 { ${def(doc.field).wgsl(doc.fields[doc.field], pk)} }`, fld = fieldCode(doc, pk);
   const zr = pk.v4([b.lo[2], 1 / Math.max(1e-3, b.hi[2] - b.lo[2]), b.hi[2]]);
   const level = pk.f(a.level), range = pk.f(Math.max(1e-6, a.range)), unit = pk.f(doc.map.unit), iu = pk.f(1 / doc.map.unit);
   const join = pk.f(a.join), fb = pk.f(Math.max(1e-3, a.fadeBot)), ft = pk.f(Math.max(1e-3, a.fadeTop)), gz = pk.f(a.gradZ);
@@ -288,11 +292,11 @@ ${usesEase(doc) && a.mode !== 'off' ? `  { let free = max(c.x - c.w, 0.0); let d
   ${a.mode === 'relief' || a.mode === 'off' ? 'return max(T, c.y);' : `return min(smax(T, c.y, ${join}), max(min(c.x, -c.z), c.y));`}
 }
 fn envelope(p: vec3f) -> f32 { let c = cad(p); return max(min(c.x, -c.z), c.y); }`);
-  if (pk.data.length > U_VEC4 * 4) throw new Error('Too many parts or bodies for one scene');
-  const u = new Float32Array(U_VEC4 * 4); u.set(pk.data);
+  if (pk.data.length > (pk.tail.length ? BULK : U_VEC4) * 4) throw new Error('Too many parts or bodies for one scene');
+  const u = new Float32Array(U_VEC4 * 4); u.set(pk.data); u.set(pk.tail, BULK * 4);
   const ex = a.mode === 'relief' ? Math.abs(a.amp) : 0;
   return {
     wgsl: `@group(0) @binding(0) var<uniform> U: array<vec4f, ${U_VEC4}>;\n` + LIB + L.join('\n'),
-    uniforms: u, lo: b.lo.map(v => v - ex) as V3, hi: b.hi.map(v => v + ex) as V3, empty: b.empty, bodies: buildLattice(doc.kernel).V.length,
+    uniforms: u, lo: b.lo.map(v => v - ex) as V3, hi: b.hi.map(v => v + ex) as V3, empty: b.empty,
   };
 }
